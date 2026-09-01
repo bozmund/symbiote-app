@@ -1,0 +1,48 @@
+name: release-apk
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # No gradle wrapper in the repo (keeps it lean): pin the version here.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # The keystore is stored base64-encoded in repo secrets.
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            mkdir -p "$RUNNER_TEMP/keys"
+            echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/keys/release.jks"
+          fi
+          gradle --no-daemon assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbiote-app
+          # Signed when the keystore secrets are set, unsigned otherwise.
+          path: app/build/outputs/apk/release/*.apk
