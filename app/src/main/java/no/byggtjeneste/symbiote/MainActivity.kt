@@ -108,18 +108,18 @@ fun TaskListScreen(
     onRefresh: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        if (status.isNotEmpty()) {
-            Text(status, style = MaterialTheme.typography.labelMedium)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OutlinedButton(onClick = onRefresh) { Text("Refresh") }
-                OutlinedButton(onClick = onSettings) { Text("Settings") }
-            }
+        // Always reachable — on first run the user may need Settings before
+        // the server is reachable at all.
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(status.ifEmpty { "Connecting…" }, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = onRefresh) { Text("Refresh") }
+            OutlinedButton(onClick = onSettings) { Text("Settings") }
         }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
         if (tasks.isEmpty() && error == null && status.isNotEmpty()) {
-            Text("No tasks right now.", style = MaterialTheme.typography.bodyMedium)
+            Text("No tasks right now. The orchestrator starts work when you run: symbiote-ado run", style = MaterialTheme.typography.bodyMedium)
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(tasks, key = { it.id }) { task ->
