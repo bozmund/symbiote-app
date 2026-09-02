@@ -10,6 +10,9 @@ concurrency:
   group: release-apk
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -56,5 +59,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: symbiote-app
-          # Signed when the keystore secrets are set, unsigned otherwise.
           path: app/build/outputs/apk/release/*.apk
+
+      # Every green build becomes a release, so
+      # https://github.com/bozmund/symbiote-app/releases/latest
+      # always points at the newest installable APK.
+      - name: Publish release
+        run: |
+          SHA=$(git rev-parse --short HEAD)
+          cp app/build/outputs/apk/release/app-release.apk "symbiote-app-${SHA}.apk"
+          gh release create "build-${SHA}" --clobber \
+            --title "Symbiote app (build ${SHA})" \
+            --notes "Built from [${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}). Side-load onto the phone (allow unknown sources)." \
+            "symbiote-app-${SHA}.apk"

@@ -14,10 +14,21 @@ Jan's phone app for the ADO work orchestrator on mony.
 The app is a companion to ntfy (the ntfy app delivers the push + quick
 buttons; this app is for the full picture and the less-frequent taps).
 
+## Download
+
+Latest installable APK (every green build on `main` publishes one):
+
+**<https://github.com/bozmund/symbiote-app/releases/latest>**
+
+Side-load it onto the phone (allow installs from unknown sources).
+
 ## Building
 
 GitHub Actions builds a **signed** release APK on every push to `main` and on
-tag push / manual dispatch (`.github/workflows/release-apk.yml`).
+tag push / manual dispatch (`.github/workflows/release-apk.yml`). Each green
+build also publishes a **GitHub Release** (APK as an asset), so
+<https://github.com/bozmund/symbiote-app/releases/latest> is always the
+newest installable APK — no need to dig through Actions artifacts.
 
 The build is always signed: AGP refuses unsigned *release* builds, so the
 workflow falls back to a committed throwaway key in `keystores/` when the
