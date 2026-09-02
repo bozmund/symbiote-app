@@ -28,16 +28,27 @@ jobs:
 
       - name: Build release APK
         env:
-          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          # The keystore is stored base64-encoded in repo secrets.
-          if [ -n "$ANDROID_KEYSTORE" ]; then
+          # Signing: AGP refuses unsigned release builds, so the build must
+          # always have a key. Prefer the personal keystore from repo
+          # secrets; without it, use the committed throwaway key (private
+          # repo, personal app) so updates keep working between builds.
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
             mkdir -p "$RUNNER_TEMP/keys"
-            echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
             export ANDROID_KEYSTORE="$RUNNER_TEMP/keys/release.jks"
+            : "${ANDROID_KEYSTORE_PASSWORD:?keystore password secret missing}"
+            : "${ANDROID_KEY_ALIAS:?key alias secret missing}"
+            : "${ANDROID_KEY_PASSWORD:?key password secret missing}"
+          else
+            export ANDROID_KEYSTORE="$GITHUB_WORKSPACE/keystores/fallback-release.jks"
+            export ANDROID_KEYSTORE_PASSWORD="symbiote-fallback"
+            export ANDROID_KEY_ALIAS="symbiote-fallback"
+            export ANDROID_KEY_PASSWORD="symbiote-fallback"
           fi
           gradle --no-daemon assembleRelease
 

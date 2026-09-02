@@ -16,9 +16,13 @@ buttons; this app is for the full picture and the less-frequent taps).
 
 ## Building
 
-GitHub Actions builds a release APK on tag push / manual dispatch
-(`.github/workflows/release-apk.yml`). To get a *signed* APK, add these repo
-secrets:
+GitHub Actions builds a **signed** release APK on every push to `main` and on
+tag push / manual dispatch (`.github/workflows/release-apk.yml`).
+
+The build is always signed: AGP refuses unsigned *release* builds, so the
+workflow falls back to a committed throwaway key in `keystores/` when the
+personal keystore secrets below are absent. That keeps updates working
+between builds; for a stable personal key, add these repo secrets instead:
 
 | Secret | Value |
 | --- | --- |
@@ -35,9 +39,8 @@ keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 \
   -dname "CN=Symbiote, OU=Personal, O=NOBB, L=Oslo, ST=Oslo, C=NO"
 ```
 
-Without the secrets the workflow still produces an APK (unsigned — install
-it with a side-load that allows unsigned, or sign it locally with
-`apksigner`).
+After a successful run, download the `symbiote-app` artifact (it contains
+the APK) and side-load it onto the phone (allow installs from this source).
 
 First run needs the Android SDK download (~1 GB) in the runner, so expect a
 few minutes.
