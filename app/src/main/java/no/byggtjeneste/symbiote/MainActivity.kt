@@ -34,6 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,6 +73,7 @@ fun Root(modifier: Modifier = Modifier) {
         }
     }
 
+    val scope = rememberCoroutineScope()
     var showSettings by remember { mutableStateOf(false) }
     when {
         showSettings -> SettingsScreen(
@@ -90,7 +93,7 @@ fun Root(modifier: Modifier = Modifier) {
             error = state.error,
             onTask = { model.select(it) },
             onSettings = { showSettings = true },
-            onRefresh = { model.refresh() },
+            onRefresh = { scope.launch { model.refresh() } },
         )
     }
 }

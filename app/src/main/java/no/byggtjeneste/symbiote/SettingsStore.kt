@@ -2,7 +2,7 @@ package no.byggtjeneste.symbiote
 
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKeys
+import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,10 +14,16 @@ import kotlinx.coroutines.flow.asStateFlow
  * scripts/provision-app-token.sh).
  */
 class SettingsStore private constructor(context: Context) {
+    // security-crypto 1.1.0-alpha: the old string-based ANDROID_KEYSTORE
+    // constant is private — build a MasterKey object instead.
+    private val masterKey = MasterKey.Builder(context)
+        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+        .build()
+
     private val prefs: EncryptedSharedPreferences = EncryptedSharedPreferences.create(
         context.applicationContext,
         "symbiote-settings",
-        MasterKeys.ANDROID_KEYSTORE,
+        masterKey,
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
