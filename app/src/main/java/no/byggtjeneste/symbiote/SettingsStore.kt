@@ -1,6 +1,7 @@
 package no.byggtjeneste.symbiote
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +21,8 @@ class SettingsStore private constructor(context: Context) {
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
         .build()
 
-    private val prefs: EncryptedSharedPreferences = EncryptedSharedPreferences.create(
+    // create() returns the SharedPreferences interface in this version.
+    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
         context.applicationContext,
         "symbiote-settings",
         masterKey,
