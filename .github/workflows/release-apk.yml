@@ -68,7 +68,9 @@ jobs:
         run: |
           SHA=$(git rev-parse --short HEAD)
           cp app/build/outputs/apk/release/app-release.apk "symbiote-app-${SHA}.apk"
-          gh release create "build-${SHA}" --clobber \
+          # Re-runs of the same commit: replace the old release first.
+          gh release delete "build-${SHA}" --yes >/dev/null 2>&1 || true
+          gh release create "build-${SHA}" \
             --title "Symbiote app (build ${SHA})" \
             --notes "Built from [${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}). Side-load onto the phone (allow unknown sources)." \
             "symbiote-app-${SHA}.apk"
