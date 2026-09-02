@@ -126,7 +126,7 @@ fun TaskListScreen(
         }
         if (crashCount > 0) {
             Text(
-                "Warning: last session did not exit cleanly ($crashCountx). Settings → Updates can roll back to the previous build.",
+                "Warning: last session did not exit cleanly (${crashCount}x). Settings → Updates can roll back to the previous build.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
             )

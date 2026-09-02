@@ -71,6 +71,39 @@ the APK) and side-load it onto the phone (allow installs from this source).
 First run needs the Android SDK download (~1 GB) in the runner, so expect a
 few minutes.
 
+### Local build on NixOS (mony) — do this before pushing
+
+A Nix dev shell reproduces CI (JDK 17 + Android SDK 35 + Gradle 8.9). Set it
+up once, then build offline-of-CI in ~40 s:
+
+```sh
+# One-time (both live outside this repo):
+#   - Android SDK into ~/android-sdk (cmdline-tools + sdkmanager
+#     "platform-tools" "platforms;android-35" "build-tools;35.0.0")
+#   - Gradle 8.9 at ~/gradle-8.9
+#   - dev flake at ~/android-dev-flake (JDK 17 + glibc/patchelf; shellHook
+#     exports ANDROID_HOME, GLIBC_DIR, LIBGCC_DIR, PATCHELF_BIN)
+
+# One-time NixOS aapt2 fix (AGP's aapt2 is a generic-Linux ELF; NixOS's
+# /lib64/ld-linux-x86-64.so.2 is a stub). Extracts + patchelfs a working
+# copy and points the user-global gradle.properties at it (CI unaffected).
+nix develop ~/android-dev-flake#android --command \
+  bash -c 'tools/prepare-aapt2.sh "$PWD"'
+
+# A signed build identical to CI (fallback key, as CI does without secrets):
+nix develop ~/android-dev-flake#android --command bash -c '
+  export ANDROID_KEYSTORE="$PWD/keystores/fallback-release.jks"
+  export ANDROID_KEYSTORE_PASSWORD=symbiote-fallback
+  export ANDROID_KEY_ALIAS=symbiote-fallback
+  export ANDROID_KEY_PASSWORD=symbiote-fallback
+  ~/gradle-8.9/bin/gradle :app:assembleRelease --no-daemon'
+# -> app/build/outputs/apk/release/app-release.apk (signed)
+```
+
+`tools/prepare-aapt2.sh` is idempotent; re-run it if the AGP (aapt2) version
+changes. The aapt2 override lives in `~/.gradle/gradle.properties` (not in
+the repo), so CI — where aapt2 runs fine — is untouched.
+
 ## Server
 
 - Default server: `http://100.102.154.63:8095` (mony's Tailscale address).
