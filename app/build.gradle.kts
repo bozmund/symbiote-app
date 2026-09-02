@@ -20,16 +20,20 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // CI signs with the keystore from repo secrets (see .github/workflows).
-            // Local builds sign with the debug key unless ANDROID_SIGNING_* are set.
+            // CI signs with the keystore from repo secrets, or with the
+            // committed fallback key (see .github/workflows): AGP refuses
+            // unsigned release builds.
             val ksFile = System.getenv("ANDROID_KEYSTORE")
             if (ksFile != null) {
-                signingConfig = signingConfigs.getByName("release").apply {
+                // Only the "debug" config exists by default — create "release".
+                val release = signingConfigs.findByName("release") ?: signingConfigs.create("release")
+                release.apply {
                     storeFile = file(ksFile)
                     storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                     keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                     keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
                 }
+                signingConfig = release
             }
         }
     }
