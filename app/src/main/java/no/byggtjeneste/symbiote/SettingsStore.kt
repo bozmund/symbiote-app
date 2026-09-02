@@ -32,8 +32,10 @@ class SettingsStore private constructor(context: Context) {
 
     private val _base = MutableStateFlow(prefs.getString(KEY_BASE, DEFAULT_BASE) ?: DEFAULT_BASE)
     private val _token = MutableStateFlow(prefs.getString(KEY_TOKEN, "") ?: "")
+    private val _ghToken = MutableStateFlow(prefs.getString(KEY_GH_TOKEN, "") ?: "")
     val baseFlow: StateFlow<String> = _base.asStateFlow()
     val tokenFlow: StateFlow<String> = _token.asStateFlow()
+    val ghTokenFlow: StateFlow<String> = _ghToken.asStateFlow()
 
     fun setBase(value: String) {
         prefs.edit().putString(KEY_BASE, value.trim()).apply()
@@ -45,10 +47,16 @@ class SettingsStore private constructor(context: Context) {
         _token.value = value.trim()
     }
 
+    fun setGhToken(value: String) {
+        prefs.edit().putString(KEY_GH_TOKEN, value.trim()).apply()
+        _ghToken.value = value.trim()
+    }
+
     companion object {
         const val DEFAULT_BASE = "http://100.102.154.63:8095"
         private const val KEY_BASE = "server_base"
         private const val KEY_TOKEN = "api_token"
+        private const val KEY_GH_TOKEN = "github_token"
 
         @Volatile private var instance: SettingsStore? = null
 

@@ -22,6 +22,21 @@ Latest installable APK (every green build on `main` publishes one):
 
 Side-load it onto the phone (allow installs from unknown sources).
 
+## In-app updates (and rollback)
+
+Settings → **Updates** has three buttons once a GitHub token is set:
+
+- **Check for updates** — asks the GitHub API for the newest releases
+- **Install latest** — downloads the newest APK and opens the system
+  installer (one confirmation)
+- **Previous build (…)** — the rollback path: installs the release before
+  the newest one
+
+If the app crashes, the next start shows a warning ("did not exit cleanly")
+and the rollback button is the way back. The token only needs to *read*
+this repo: GitHub → Settings → Developer settings → Fine-grained tokens →
+repo access: only `symbiote-app` → permission: **Contents: Read**.
+
 ## Building
 
 GitHub Actions builds a **signed** release APK on every push to `main` and on

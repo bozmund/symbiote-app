@@ -43,12 +43,15 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class) // TopAppBar is experimental M3
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Counts consecutive starts where the previous run crashed (used for
+        // the one-tap rollback offer in Settings).
+        val crashCount = Updater.noteStart(this)
         setContent {
             MaterialTheme {
                 Scaffold(topBar = {
                     TopAppBar(title = { Text("Symbiote work") })
                 }) { inner ->
-                    Root(Modifier.padding(inner))
+                    Root(Modifier.padding(inner), crashCount)
                 }
             }
         }
@@ -58,7 +61,7 @@ class MainActivity : ComponentActivity() {
 /** Top level: task list; tapping a task opens the detail screen. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Root(modifier: Modifier = Modifier) {
+fun Root(modifier: Modifier = Modifier, crashCount: Int = 0) {
     val context = LocalContext.current
     val settings = SettingsStore.getInstance(context)
     val base by settings.baseFlow.collectAsStateWithLifecycle()
@@ -78,6 +81,7 @@ fun Root(modifier: Modifier = Modifier) {
     when {
         showSettings -> SettingsScreen(
             settings = settings,
+            crashCount = crashCount,
             onBack = { showSettings = false },
         )
         state.selected != null -> TaskDetailScreen(
@@ -91,6 +95,7 @@ fun Root(modifier: Modifier = Modifier) {
             status = state.status,
             tasks = state.tasks,
             error = state.error,
+            crashCount = crashCount,
             onTask = { model.select(it) },
             onSettings = { showSettings = true },
             onRefresh = { scope.launch { model.refresh() } },
@@ -103,6 +108,7 @@ fun TaskListScreen(
     status: String,
     tasks: List<Task>,
     error: String?,
+    crashCount: Int,
     onTask: (Task) -> Unit,
     onSettings: () -> Unit,
     onRefresh: () -> Unit,
@@ -117,6 +123,13 @@ fun TaskListScreen(
         }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (crashCount > 0) {
+            Text(
+                "Warning: last session did not exit cleanly ($crashCountx). Settings → Updates can roll back to the previous build.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (tasks.isEmpty() && error == null && status.isNotEmpty()) {
             Text("No tasks right now. The orchestrator starts work when you run: symbiote-ado run", style = MaterialTheme.typography.bodyMedium)

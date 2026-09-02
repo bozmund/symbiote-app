@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -32,11 +33,30 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(settings: SettingsStore, onBack: () -> Unit) {
+fun SettingsScreen(settings: SettingsStore, crashCount: Int, onBack: () -> Unit) {
+    val context = LocalContext.current
     var base by remember { mutableStateOf(settings.baseFlow.value) }
     var token by remember { mutableStateOf(settings.tokenFlow.value) }
+    var gh by remember { mutableStateOf(settings.ghTokenFlow.value) }
     var result by remember { mutableStateOf("") }
+    var releases by remember { mutableStateOf<List<Updater.Release>>(emptyList()) }
+    var progress by remember { mutableStateOf(-1) } // -1 = idle, 0..100 = downloading
     val scope = rememberCoroutineScope()
+
+    fun installRelease(rel: Updater.Release, rollback: Boolean) {
+        scope.launch {
+            progress = 0
+            try {
+                val apk = Updater.download(context, gh.trim(), rel.apkUrl, rel.tag) { progress = it }
+                progress = -1
+                if (rollback) Updater.clearCrashCount(context)
+                Updater.install(context, apk)
+            } catch (e: Exception) {
+                progress = -1
+                result = "${if (rollback) "Rollback" else "Update"} failed: ${e.message}"
+            }
+        }
+    }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, navigationIcon = {
         OutlinedButton(onClick = onBack) { Text("Back") }
@@ -67,10 +87,24 @@ fun SettingsScreen(settings: SettingsStore, onBack: () -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(),
             )
+            OutlinedTextField(
+                value = gh,
+                onValueChange = { gh = it },
+                label = { Text("GitHub token (for updates)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "A read-only token that can read the bozmund/symbiote-app repo (fine-grained PAT, Contents: Read). Used to check for and download new builds.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     settings.setBase(base)
                     settings.setToken(token)
+                    settings.setGhToken(gh)
                     result = "Saved."
                 }) { Text("Save") }
                 OutlinedButton(onClick = {
@@ -83,6 +117,43 @@ fun SettingsScreen(settings: SettingsStore, onBack: () -> Unit) {
                         }
                     }
                 }) { Text("Test") }
+            }
+            // --- updates -----------------------------------------------------
+            Text("Updates", style = MaterialTheme.typography.titleMedium)
+            if (crashCount > 0) {
+                Text(
+                    "The app did not exit cleanly on ${crashCount} consecutive start(s) — it may have crashed. Consider installing the previous build below.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = gh.isNotBlank() && progress < 0,
+                    onClick = {
+                        scope.launch {
+                            try {
+                                releases = Updater.releases(gh.trim())
+                                result = "Latest: ${releases.first().tag} (${releases.first().publishedAt.take(10)})"
+                            } catch (e: Exception) {
+                                result = "Updates: ${e.message}"
+                            }
+                        }
+                    },
+                ) { Text("Check for updates") }
+                OutlinedButton(
+                    enabled = releases.isNotEmpty() && progress < 0,
+                    onClick = { installRelease(releases.first(), rollback = false) },
+                ) { Text("Install latest") }
+                if (releases.size > 1) {
+                    OutlinedButton(
+                        enabled = progress < 0,
+                        onClick = { installRelease(releases[1], rollback = true) },
+                    ) { Text("Previous build (${releases[1].tag})") }
+                }
+            }
+            if (progress >= 0) {
+                Text("Downloading… $progress%", style = MaterialTheme.typography.bodyMedium)
             }
             if (result.isNotEmpty()) {
                 Text(result, style = MaterialTheme.typography.bodyMedium)
