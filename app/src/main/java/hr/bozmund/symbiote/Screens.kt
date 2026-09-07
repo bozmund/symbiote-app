@@ -1,4 +1,4 @@
-package no.byggtjeneste.symbiote
+package hr.bozmund.symbiote
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +38,8 @@ fun SettingsScreen(settings: SettingsStore, crashCount: Int, onBack: () -> Unit)
     var base by remember { mutableStateOf(settings.baseFlow.value) }
     var token by remember { mutableStateOf(settings.tokenFlow.value) }
     var gh by remember { mutableStateOf(settings.ghTokenFlow.value) }
+    var piBase by remember { mutableStateOf(settings.piBaseFlow.value) }
+    var piToken by remember { mutableStateOf(settings.piTokenFlow.value) }
     var result by remember { mutableStateOf("") }
     var releases by remember { mutableStateOf<List<Updater.Release>>(emptyList()) }
     var progress by remember { mutableStateOf(-1) } // -1 = idle, 0..100 = downloading
@@ -100,11 +102,34 @@ fun SettingsScreen(settings: SettingsStore, crashCount: Int, onBack: () -> Unit)
                 "A read-only token that can read the bozmund/symbiote-app repo (fine-grained PAT, Contents: Read). Used to check for and download new builds.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            Text("Pi bridge (the Pi tab)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
+            OutlinedTextField(
+                value = piBase,
+                onValueChange = { piBase = it },
+                label = { Text("Pi bridge URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "The pi-bridge on mony. Phone on the tailnet: http://100.102.154.63:8096 · from mony: http://127.0.0.1:8096 · emulator: http://10.0.2.2:8096",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = piToken,
+                onValueChange = { piToken = it },
+                label = { Text("Pi bridge token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     settings.setBase(base)
                     settings.setToken(token)
                     settings.setGhToken(gh)
+                    settings.setPiBase(piBase)
+                    settings.setPiToken(piToken)
                     result = "Saved."
                 }) { Text("Save") }
                 OutlinedButton(onClick = {

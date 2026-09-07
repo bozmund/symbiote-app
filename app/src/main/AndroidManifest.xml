@@ -3,11 +3,19 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Pi tab: mic → local transcription on mony (never leaves the machine) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Pi tab: local "session done" notification (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- The app only talks to mony (tailnet/LAN) and its loopback-bound
+         services, all cleartext HTTP/WS. Android 9+ blocks cleartext by
+         default; allow it app-wide (no public endpoints exist). -->
     <application
         android:label="@string/app_name"
         android:allowBackup="true"
-        android:theme="@style/Theme.Symbiote">
+        android:theme="@style/Theme.Symbiote"
+        android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"

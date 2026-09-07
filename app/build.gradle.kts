@@ -5,15 +5,20 @@ plugins {
 }
 
 android {
-    namespace = "no.byggtjeneste.symbiote"
+    namespace = "hr.bozmund.symbiote"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "no.byggtjeneste.symbiote"
+        applicationId = "hr.bozmund.symbiote"
         minSdk = 28
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // Required for the androidTest smoke test: without it AGP defaults to
+        // the legacy android.test.InstrumentationTestRunner, which does a slow
+        // full-DexFile APK scan at startup (ANR on emulators) and cannot run
+        // JUnit4 tests.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -53,10 +58,17 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.11.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.json:json:20240303")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    // Instrumentation smoke test (runs on the emulator via
+    // gradle :app:connectedDebugAndroidTest — see README).
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.11.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

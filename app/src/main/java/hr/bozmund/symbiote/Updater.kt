@@ -1,4 +1,4 @@
-package no.byggtjeneste.symbiote
+package hr.bozmund.symbiote
 
 import android.content.Context
 import android.content.Intent

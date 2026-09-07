@@ -1,0 +1,841 @@
+package hr.bozmund.symbiote
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.Volatile
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/** One session from the bridge's session list (`t:"sessions"`). */
+data class PiSession(
+    val file: String,
+    val id: String?,
+    val name: String?,
+    val created: String?,
+    val mtime: Long,
+    val size: Long,
+    val live: Boolean,
+    val streaming: Boolean,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): PiSession = PiSession(
+            file = o.optString("session"),
+            id = o.optStringOrNull("id"),
+            name = o.optStringOrNull("name"),
+            created = o.optStringOrNull("created"),
+            mtime = o.optLong("mtime"),
+            size = o.optLong("size"),
+            live = o.optBoolean("live"),
+            streaming = o.optBoolean("streaming"),
+        )
+    }
+}
+
+/** One row in the chat list (flattened from pi's message entries / events). */
+data class ChatMsg(
+    val key: String,
+    val role: String, // "user" | "assistant" | "tool"
+    var text: String,
+    var thinking: String = "",
+    var toolName: String? = null,
+    var toolArgs: String? = null,
+    var toolOutput: String = "",
+    var streaming: Boolean = false,
+)
+
+/** An extension dialog (select/confirm/input) waiting for an answer. */
+data class DialogReq(
+    val id: String,
+    val method: String,
+    val title: String,
+    val message: String,
+    val placeholder: String,
+    val options: List<String>,
+)
+
+/** Tracks whether the app is in the foreground (set by MainActivity). */
+object AppState {
+    @Volatile var inForeground: Boolean = false
+}
+
+/**
+ * Pi bridge client: one WebSocket to the mony bridge (v1 protocol), the
+ * session list, the current chat (history + live events), extension dialogs,
+ * and mic → WAV → /audio dictation. Mirrors ChatGPT semantics: the bridge
+ * owns the pi processes; this client is a thin pointer + renderer.
+ */
+class PiBridgeModel(
+    private val context: Context,
+    private val piBase: String,
+    private val piToken: String,
+) {
+    sealed interface Conn {
+        object Down : Conn
+        object Connecting : Conn
+        object Up : Conn
+    }
+
+    data class UiState(
+        val conn: Conn = Conn.Down,
+        val sessions: List<PiSession> = emptyList(),
+        val currentKey: String? = null,
+        val currentSessionId: String? = null,
+        val model: String? = null,
+        val streaming: Boolean = false,
+        val clients: Int = 0,
+        val messages: List<ChatMsg> = emptyList(),
+        val pendingDialog: DialogReq? = null,
+        val dialogInfo: String? = null, // "answered on another device"
+        val error: String? = null,
+        val transcribing: Boolean = false,
+        val recording: Boolean = false,
+        val status: String = "",
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+    @Volatile private var ws: WebSocket? = null
+    private var connectJob: Job? = null
+    private val backoffMs = AtomicLong(1000)
+    private val connected = AtomicBoolean(false)
+    /** Locally-echoed user prompts; dropped when the real event arrives. */
+    private val pendingEchoes = java.util.Collections.synchronizedList(arrayListOf<String>())
+    /** toolCallId → index in messages (to attach toolResult output). */
+    private val toolIndex = HashMap<String, Int>()
+    @Volatile private var recording: AudioRecord? = null
+    private val recordChunks = ByteArrayOutputStream()
+    private var recordJob: Job? = null
+
+    init {
+        ensureChannel()
+    }
+
+    // ------------------------------------------------------------------
+    // Connection
+    // ------------------------------------------------------------------
+
+    fun connect() {
+        if (connectJob?.isActive == true) return
+        connectJob = scope.launch {
+            var backoff = 1000L
+            while (isActive) {
+                _state.update { it.copy(conn = Conn.Connecting, error = null) }
+                val up = openLink()
+                if (up) {
+                    backoff = 1000
+                    // Stay until the link drops; the loop paces retries.
+                    while (isActive && connected.get()) delay(500)
+                }
+                if (!isActive) break
+                _state.update {
+                    it.copy(
+                        conn = Conn.Down,
+                        streaming = false,
+                        status = "reconnecting in ${backoff / 1000}s…",
+                    )
+                }
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(15_000)
+            }
+        }
+    }
+
+    fun disconnect() {
+        connectJob?.cancel()
+        connectJob = null
+        connected.set(false)
+        try {
+            ws?.close(1000, "bye")
+        } catch (_: Exception) {
+        }
+        ws = null
+        _state.update { it.copy(conn = Conn.Down, streaming = false, status = "disconnected") }
+    }
+
+    /** Open the WS; block until it is up or the attempt fails. */
+    private fun openLink(): Boolean = runCatching {
+        val url = piBase.trimEnd('/') + "/ws?token=" + URLEncoder.encode(piToken, "UTF-8")
+        val latch = CountDownLatch(1)
+        var opened = false
+        val socket = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onOpen(w: WebSocket, response: Response) {
+                opened = true
+                connected.set(true)
+                _state.update { it.copy(conn = Conn.Up, status = "connected") }
+                sendRaw("sessions")
+                // Restore this device's pointer across reconnects.
+                state.value.currentKey?.let { openSession(it) }
+                latch.countDown()
+            }
+
+            override fun onMessage(w: WebSocket, text: String) {
+                handleServerMessage(text)
+            }
+
+            override fun onClosing(w: WebSocket, code: Int, reason: String) {
+                w.close(1000, null)
+            }
+
+            override fun onClosed(w: WebSocket, code: Int, reason: String) {
+                linkLost("server closed")
+            }
+
+            override fun onFailure(w: WebSocket, t: Throwable, response: Response?) {
+                linkLost(t.message ?: "network error")
+                latch.countDown()
+            }
+        })
+        ws = socket
+        latch.await(20, TimeUnit.SECONDS)
+        opened
+    }.getOrDefault(false)
+
+    private fun linkLost(detail: String) {
+        if (!connected.get()) return
+        connected.set(false)
+        _state.update { it.copy(conn = Conn.Down, streaming = false, status = "reconnecting… ($detail)") }
+    }
+
+    // ------------------------------------------------------------------
+    // Server → client (v1 protocol)
+    // ------------------------------------------------------------------
+
+    private fun handleServerMessage(raw: String) {
+        val msg = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return
+        }
+        when (msg.optString("t")) {
+            "hello" -> { /* handled in onOpen */ }
+            "sessions" -> msg.optJSONArray("items")?.let { a ->
+                val list = (0 until a.length()).map { PiSession.fromJson(a.getJSONObject(it)) }
+                _state.update { it.copy(sessions = list) }
+            }
+            "state" -> {
+                val key = msg.optStringOrNull("session")
+                _state.update {
+                    it.copy(
+                        currentKey = key ?: it.currentKey,
+                        currentSessionId = msg.optStringOrNull("sessionId") ?: it.currentSessionId,
+                        model = msg.optStringOrNull("model") ?: it.model,
+                        streaming = msg.optBoolean("isStreaming", it.streaming),
+                        clients = msg.optInt("clients", 0),
+                    )
+                }
+                // A prompt that arrived before the session existed goes out now.
+                val first = pendingFirstSend
+                if (first != null && msg.optStringOrNull("sessionId") != null) {
+                    pendingFirstSend = null
+                    val (t, q) = first
+                    ws?.send(
+                        JSONObject()
+                            .put("v", 1)
+                            .put("op", "rpc")
+                            .put("cmd", JSONObject().put("type", if (q) "follow_up" else "prompt").put("message", t))
+                            .toString(),
+                    )
+                }
+            }
+            "history" -> {
+                val key = msg.optStringOrNull("session")
+                val msgs = buildMessages(msg.optJSONArray("entries"))
+                _state.update {
+                    it.copy(currentKey = key ?: it.currentKey, messages = msgs)
+                }
+                rememberLastKey(key)
+            }
+            "event" -> msg.optJSONObject("e")?.let { handleEvent(it) }
+            "system" -> handleSystem(msg.optString("k"), msg)
+            else -> {}
+        }
+    }
+
+    private fun handleSystem(k: String, msg: JSONObject) {
+        when (k) {
+            "sessions_changed", "session_created", "session_reaped" -> sendRaw("sessions")
+            "dialog_answered_by" -> {
+                val by = msg.optString("by", "another device")
+                val info = "Answered on $by"
+                _state.update { it.copy(pendingDialog = null, dialogInfo = info) }
+                scope.launch {
+                    delay(4000)
+                    _state.update { if (it.dialogInfo == info) it.copy(dialogInfo = null) else it }
+                }
+            }
+            "error", "process_error", "watch_error", "inject_error" ->
+                _state.update { it.copy(error = msg.optString("error")) }
+            else -> {}
+        }
+    }
+
+    private fun handleEvent(e: JSONObject) {
+        when (e.optString("type")) {
+            "agent_start" -> _state.update { it.copy(streaming = true, status = "working…") }
+
+            "agent_settled" -> {
+                synchronized(pendingEchoes) { pendingEchoes.clear() }
+                _state.update { it.copy(streaming = false, status = "idle") }
+                maybeNotifySettled()
+            }
+
+            "message_start" -> {
+                val m = e.optJSONObject("message") ?: return
+                when (m.optString("role")) {
+                    "user" -> {
+                        val text = contentText(m)
+                        if (!consumeEcho(text)) {
+                            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text)) }
+                        }
+                    }
+                    "assistant" -> _state.update {
+                        it.copy(messages = it.messages + ChatMsg(uuid(), "assistant", "", streaming = true))
+                    }
+                }
+            }
+
+            "message_update" -> {
+                val aev = e.optJSONObject("assistantMessageEvent") ?: return
+                when (aev.optString("type")) {
+                    "text_delta" -> appendToLastAssistant(aev.optString("delta", ""), isThinking = false)
+                    "thinking_delta" -> appendToLastAssistant(aev.optString("delta", ""), isThinking = true)
+                    else -> {}
+                }
+            }
+
+            "message_end" -> {
+                val m = e.optJSONObject("message") ?: return
+                when (m.optString("role")) {
+                    "user" -> {
+                        val text = contentText(m)
+                        if (!consumeEcho(text)) {
+                            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text)) }
+                        }
+                    }
+                    "assistant" -> {
+                        val text = contentText(m)
+                        _state.update {
+                            val msgs = it.messages.toMutableList()
+                            val i = lastAssistantIndex(msgs)
+                            if (i >= 0) {
+                                val cur = msgs[i]
+                                msgs[i] = cur.copy(text = text.ifEmpty { cur.text }, streaming = false)
+                                it.copy(messages = msgs)
+                            } else {
+                                it.copy(messages = msgs + ChatMsg(uuid(), "assistant", text))
+                            }
+                        }
+                    }
+                    "toolResult" -> attachToolResult(m.optStringOrNull("toolCallId"), contentText(m))
+                }
+            }
+
+            "tool_execution_start" -> {
+                val toolCallId = e.optStringOrNull("toolCallId") ?: uuid()
+                _state.update {
+                    val msgs = it.messages.toMutableList()
+                    msgs.add(
+                        ChatMsg(
+                            uuid(), "tool", "",
+                            toolName = e.optString("toolName", "tool"),
+                            toolArgs = argsSummary(e.optJSONObject("args")),
+                            streaming = true,
+                        ),
+                    )
+                    toolIndex[toolCallId] = msgs.lastIndex
+                    it.copy(messages = msgs)
+                }
+            }
+
+            "tool_execution_update" -> {
+                val toolCallId = e.optStringOrNull("toolCallId") ?: return
+                val chunk = e.optJSONObject("result")?.optString("text") ?: e.optString("text", "")
+                appendToolOutput(toolCallId, chunk)
+            }
+
+            "tool_execution_end" -> {
+                val toolCallId = e.optStringOrNull("toolCallId") ?: return
+                _state.update {
+                    val i = toolIndex[toolCallId] ?: return@update it
+                    if (i >= it.messages.size) return@update it
+                    val msgs = it.messages.toMutableList()
+                    msgs[i] = msgs[i].copy(streaming = false)
+                    it.copy(messages = msgs)
+                }
+            }
+
+            "extension_ui_request" -> {
+                val method = e.optString("method")
+                if (method !in setOf("select", "confirm", "input")) return
+                val options = e.optJSONArray("options")?.let { a ->
+                    (0 until a.length()).map { a.getString(it) }
+                } ?: emptyList()
+                _state.update {
+                    it.copy(
+                        pendingDialog = DialogReq(
+                            id = e.optString("id"),
+                            method = method,
+                            title = e.optString("title", ""),
+                            message = e.optString("message", ""),
+                            placeholder = e.optString("placeholder", ""),
+                            options = options,
+                        ),
+                    )
+                }
+            }
+
+            "response" -> {
+                if (e.optString("command") == "get_state" && e.optBoolean("success")) {
+                    val d = e.optJSONObject("data") ?: return
+                    _state.update {
+                        it.copy(
+                            model = d.optJSONObject("model")?.optString("id") ?: it.model,
+                            streaming = d.optBoolean("isStreaming", it.streaming),
+                            currentSessionId = d.optStringOrNull("sessionId") ?: it.currentSessionId,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appendToLastAssistant(delta: String, isThinking: Boolean) {
+        if (delta.isEmpty()) return
+        _state.update {
+            val i = lastAssistantIndex(it.messages)
+            if (i < 0) return@update it
+            val msgs = it.messages.toMutableList()
+            val cur = msgs[i]
+            msgs[i] = if (isThinking) cur.copy(thinking = (cur.thinking + delta).take(20_000))
+            else cur.copy(text = cur.text + delta)
+            it.copy(messages = msgs)
+        }
+    }
+
+    private fun appendToolOutput(toolCallId: String, chunk: String) {
+        if (chunk.isEmpty()) return
+        _state.update {
+            val i = toolIndex[toolCallId] ?: return@update it
+            if (i >= it.messages.size) return@update it
+            val msgs = it.messages.toMutableList()
+            val cur = msgs[i]
+            msgs[i] = cur.copy(toolOutput = tail(cur.toolOutput + chunk, 8000))
+            it.copy(messages = msgs)
+        }
+    }
+
+    private fun attachToolResult(toolCallId: String?, output: String) {
+        _state.update {
+            val i = toolCallId?.let { toolIndex[it] }
+            if (i != null && i < it.messages.size) {
+                val msgs = it.messages.toMutableList()
+                msgs[i] = msgs[i].copy(toolOutput = output, streaming = false)
+                it.copy(messages = msgs)
+            } else it
+        }
+    }
+
+    /** True if [text] matches a locally echoed prompt (then drops the echo). */
+    private fun consumeEcho(text: String): Boolean =
+        synchronized(pendingEchoes) {
+            if (pendingEchoes.isNotEmpty() && pendingEchoes.first() == text) {
+                pendingEchoes.removeAt(0)
+                true
+            } else false
+        }
+
+    // ------------------------------------------------------------------
+    // Client → server
+    // ------------------------------------------------------------------
+
+    private fun sendRaw(op: String) {
+        ws?.send(JSONObject().put("v", 1).put("op", op).toString())
+    }
+
+    /** Open (or create) a session. [key] is "new" or a session file name / id. */
+    fun openSession(key: String) {
+        pendingFirstSend = null
+        synchronized(pendingEchoes) { pendingEchoes.clear() }
+        toolIndex.clear()
+        _state.update {
+            it.copy(
+                messages = emptyList(),
+                pendingDialog = null,
+                dialogInfo = null,
+                currentKey = if (key == "new") null else key,
+                status = "opening…",
+            )
+        }
+        ws?.send(JSONObject().put("v", 1).put("op", "open").put("session", key).toString())
+        if (key != "new") rememberLastKey(key)
+    }
+
+    /**
+     * Send a message. While streaming, a plain send becomes a steer (takes
+     * over the current turn); [queue] forces a follow_up (runs after the turn).
+     * If no session is open yet (fresh "new chat"), one is opened first and
+     * the prompt goes out as soon as the bridge confirms the session.
+     */
+    @Volatile
+    private var pendingFirstSend: Pair<String, Boolean>? = null
+
+    fun send(text: String, queue: Boolean) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        val st = state.value
+        if (st.currentSessionId == null && !st.streaming) {
+            openSession("new")
+            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t)) }
+            synchronized(pendingEchoes) {
+                pendingEchoes.addLast(t)
+                while (pendingEchoes.size > 10) pendingEchoes.removeAt(0)
+            }
+            pendingFirstSend = t to queue
+            return
+        }
+        val type = when {
+            st.streaming && queue -> "follow_up"
+            st.streaming -> "steer"
+            else -> "prompt"
+        }
+        _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t)) }
+        synchronized(pendingEchoes) {
+            pendingEchoes.addLast(t)
+            while (pendingEchoes.size > 10) pendingEchoes.removeAt(0)
+        }
+        ws?.send(
+            JSONObject()
+                .put("v", 1)
+                .put("op", "rpc")
+                .put("cmd", JSONObject().put("type", type).put("message", t))
+                .toString(),
+        )
+    }
+
+    /** One-line status note (e.g. permission denied). */
+    fun note(msg: String) {
+        _state.update { it.copy(status = msg) }
+    }
+
+    fun stop() {
+        ws?.send(JSONObject().put("v", 1).put("op", "rpc").put("cmd", JSONObject().put("type", "abort")).toString())
+        _state.update { it.copy(status = "stopping…") }
+    }
+
+    fun answerDialog(value: String?, confirmed: Boolean?, cancelled: Boolean?) {
+        val d = state.value.pendingDialog ?: return
+        val payload = JSONObject().put("v", 1).put("op", "dialog").put("id", d.id)
+        if (cancelled == true) payload.put("cancelled", true)
+        if (value != null) payload.put("value", value)
+        if (confirmed != null) payload.put("confirmed", confirmed)
+        ws?.send(payload.toString())
+        _state.update { it.copy(pendingDialog = null) }
+    }
+
+    // ------------------------------------------------------------------
+    // Dictation: mic → WAV → /audio → transcript
+    // ------------------------------------------------------------------
+
+    fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    fun startRecording(): Boolean {
+        if (!hasMicPermission() || state.value.recording) return false
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(16000)
+        val rec = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf,
+            )
+        } catch (_: Exception) {
+            return false
+        }
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            return false
+        }
+        recording = rec
+        synchronized(recordChunks) { recordChunks.reset() }
+        _state.update { it.copy(recording = true, status = "recording…") }
+        try {
+            rec.startRecording()
+        } catch (e: Exception) {
+            rec.release()
+            recording = null
+            _state.update { it.copy(recording = false, status = "mic error") }
+            return false
+        }
+        val buf = ByteArray(minBuf)
+        recordJob = scope.launch(Dispatchers.IO) {
+            while (isActive && recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                val n = rec.read(buf, 0, buf.size)
+                if (n > 0) synchronized(recordChunks) { recordChunks.write(buf, 0, n) }
+                else if (n < 0) break
+            }
+        }
+        return true
+    }
+
+    /** Stop recording, upload, hand the transcript to [onTranscript]. */
+    fun stopRecording(onTranscript: (String) -> Unit) {
+        val rec = recording ?: return
+        recording = null
+        try {
+            rec.stop()
+        } catch (_: Exception) {
+        }
+        rec.release()
+        recordJob?.cancel()
+        recordJob = null
+        val pcm = synchronized(recordChunks) { recordChunks.toByteArray() }
+        _state.update { it.copy(recording = false) }
+        if (pcm.size < 3200) { // < ~0.1 s: ignore
+            _state.update { it.copy(status = "too short — hold to talk") }
+            return
+        }
+        val wav = toWav(pcm)
+        _state.update { it.copy(transcribing = true, status = "transcribing…") }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val req = Request.Builder()
+                    .url(piBase.trimEnd('/') + "/audio")
+                    .header("Authorization", "Bearer $piToken")
+                    .post(wav.toRequestBody("audio/wav".toMediaType()))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: ""
+                    if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
+                    val transcript = JSONObject(text).optString("text").trim()
+                    withContext(Dispatchers.Main) {
+                        _state.update { it.copy(transcribing = false, status = "ready") }
+                        onTranscript(transcript)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _state.update {
+                        it.copy(transcribing = false, error = "dictation failed: ${e.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    /** 16 kHz mono S16LE WAV wrapper (the format whisper-cli expects). */
+    private fun toWav(pcm: ByteArray): ByteArray {
+        val rate = SAMPLE_RATE.toLong()
+        val dataLen = pcm.size.toLong()
+        val out = ByteArrayOutputStream()
+        fun w(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun w16(v: Int) { out.write(v and 0xff); out.write((v shr 8) and 0xff) }
+        fun w32(v: Long) {
+            out.write((v and 0xff).toInt())
+            out.write(((v shr 8) and 0xff).toInt())
+            out.write(((v shr 16) and 0xff).toInt())
+            out.write(((v shr 24) and 0xff).toInt())
+        }
+        w("RIFF"); w32(36 + dataLen); w("WAVE"); w("fmt ")
+        w32(16); w16(1); w16(1) // PCM, mono
+        w32(rate); w32(rate * 2); w16(2); w16(16)
+        w("data"); w32(dataLen)
+        out.write(pcm)
+        return out.toByteArray()
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    /** History entries → chat rows, in content order (text, tool, text, …). */
+    private fun buildMessages(entries: JSONArray?): List<ChatMsg> {
+        if (entries == null) return emptyList()
+        val msgs = mutableListOf<ChatMsg>()
+        val tools = HashMap<String, Int>()
+        for (i in 0 until entries.length()) {
+            val e = entries.optJSONObject(i) ?: continue
+            if (e.optString("type") != "message") continue
+            val m = e.optJSONObject("message") ?: continue
+            when (m.optString("role")) {
+                "user" -> msgs.add(ChatMsg(uuid(), "user", contentText(m)))
+                "assistant" -> {
+                    var pendingText = ""
+                    var thinking = ""
+                    val flushText = {
+                        if (pendingText.isNotBlank()) {
+                            msgs.add(ChatMsg(uuid(), "assistant", pendingText, thinking = thinking))
+                        }
+                        pendingText = ""
+                        thinking = ""
+                    }
+                    val content = m.optJSONArray("content")
+                    if (content != null) {
+                        for (j in 0 until content.length()) {
+                            val b = content.optJSONObject(j) ?: continue
+                            when (b.optString("type")) {
+                                "text" -> pendingText += b.optString("text")
+                                "thinking" -> thinking += b.optString("thinking")
+                                "toolCall" -> {
+                                    flushText()
+                                    val id = b.optStringOrNull("id") ?: uuid()
+                                    msgs.add(
+                                        ChatMsg(
+                                            uuid(), "tool", "",
+                                            toolName = b.optString("name", "tool"),
+                                            toolArgs = argsSummary(b.optJSONObject("arguments")),
+                                        ),
+                                    )
+                                    tools[id] = msgs.lastIndex
+                                }
+                            }
+                        }
+                    }
+                    flushText()
+                }
+                "toolResult" -> attachToHistoryTool(msgs, tools, m.optStringOrNull("toolCallId"), contentText(m))
+            }
+        }
+        toolIndex.putAll(tools)
+        return msgs
+    }
+
+    private fun attachToHistoryTool(
+        msgs: MutableList<ChatMsg>,
+        tools: Map<String, Int>,
+        toolCallId: String?,
+        output: String,
+    ) {
+        val i = toolCallId?.let { tools[it] } ?: return
+        if (i < msgs.size) msgs[i] = msgs[i].copy(toolOutput = output)
+    }
+
+    private fun contentText(m: JSONObject): String {
+        val content = m.optJSONArray("content") ?: return ""
+        val parts = StringBuilder()
+        for (i in 0 until content.length()) {
+            val b = content.optJSONObject(i) ?: continue
+            if (b.optString("type") == "text") parts.append(b.optString("text", "")).append('\n')
+        }
+        return parts.toString().trim()
+    }
+
+    private fun argsSummary(args: JSONObject?): String {
+        if (args == null) return ""
+        return try {
+            val s = args.toString().replace(Regex("\\s+"), " ")
+            if (s.length > 160) s.take(160).trimEnd() + "…" else s
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun tail(s: String, n: Int): String =
+        if (s.length <= n) s else s.substring(s.length - n)
+
+    private fun lastAssistantIndex(msgs: List<ChatMsg>): Int {
+        for (i in msgs.indices.reversed()) {
+            if (msgs[i].role == "assistant" && msgs[i].streaming) return i
+        }
+        return -1
+    }
+
+    private fun rememberLastKey(key: String?) {
+        if (key.isNullOrBlank() || key == "new") return
+        context.getSharedPreferences("pi-ui", Context.MODE_PRIVATE)
+            .edit().putString("last_session", key).apply()
+    }
+
+    fun lastSessionKey(): String? =
+        context.getSharedPreferences("pi-ui", Context.MODE_PRIVATE).getString("last_session", null)
+
+    private fun ensureChannel() {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                "Pi sessions",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply { description = "Notification when a pi session finishes working" },
+        )
+    }
+
+    private fun maybeNotifySettled() {
+        if (AppState.inForeground) return
+        val s = state.value
+        if (s.currentKey == null) return
+        val lastText = s.messages.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }?.text ?: ""
+        val firstLine = lastText.lineSequence().firstOrNull { it.isNotBlank() }?.take(80) ?: "done"
+        val name = s.sessions.firstOrNull { it.file == s.currentKey }?.name
+            ?: (s.currentKey ?: "session").substringAfterLast('_').removeSuffix(".jsonl").take(8)
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(
+                s.currentSessionId?.hashCode() ?: 1,
+                android.app.Notification.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_send)
+                    .setContentTitle("pi: $firstLine")
+                    .setContentText(name)
+                    .setAutoCancel(true)
+                    .build(),
+            )
+        } catch (_: Exception) {
+            // No POST_NOTIFICATIONS permission yet — fine.
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "pi-sessions"
+        private const val SAMPLE_RATE = 16000
+
+        private fun uuid(): String = UUID.randomUUID().toString()
+    }
+}
+
+private fun JSONObject.optStringOrNull(key: String): String? =
+    if (isNull(key) || !has(key)) null else optString(key).ifEmpty { null }

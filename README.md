@@ -104,6 +104,49 @@ nix develop ~/android-dev-flake#android --command bash -c '
 changes. The aapt2 override lives in `~/.gradle/gradle.properties` (not in
 the repo), so CI — where aapt2 runs fine — is untouched.
 
+### Instrumentation smoke test
+
+`app/src/androidTest` has a Pi tab layout smoke test (needs a running
+emulator/AVD, e.g. `pi_test` on mony):
+
+```bash
+tools/run-smoke-test.sh
+```
+
+The script installs the debug app first and pre-grants the two runtime
+permissions (`POST_NOTIFICATIONS`, `RECORD_AUDIO`) with `pm grant` — without
+that the notification-permission dialog pops up on the first Pi tab render,
+and in a test nobody answers it, so it destroys the activity under test
+("No compose hierarchies found"). It then runs
+`gradle :app:connectedDebugAndroidTest`.
+
+The test asserts the Pi tab renders (unconfigured card / chat layout with the
+composer fully visible above the tab bar) — it catches the "screen drops the
+outer Scaffold padding" regression.
+
+## Pi tab (pi-bridge)
+
+ChatGPT-style access to the pi sessions on mony through the `pi-bridge`
+service (see the nixos-symbiote repo, `modules/pi-bridge.nix`):
+
+- Session list (live sessions tagged), full history with thinking/tool
+  output, live streaming of the current turn.
+- Send while streaming = steer; Queue = follow-up; Stop = abort.
+- Mic: records locally, transcribes on mony (whisper), lands in the composer.
+- Local notification when a session settles while the app is backgrounded
+  (ntfy pushes remain the primary channel).
+
+Settings → *Pi bridge (the Pi tab)*: URL + token.
+
+- Phone on the tailnet: `http://100.102.154.63:8096`
+- From mony itself: `http://127.0.0.1:8096`
+- Android emulator: `http://10.0.2.2:8096` (emulator→host loopback)
+
+Token: the SOPS-encrypted `pi-bridge-app-token` on mony
+(`/run/secrets/pi-bridge-app-token`). A fresh session is opened on demand for
+the first message of a "new chat"; the bridge keeps one pi process per open
+session (fan-out to all connected devices).
+
 ## Server
 
 - Default server: `http://100.102.154.63:8095` (mony's Tailscale address).

@@ -1,4 +1,4 @@
-package no.byggtjeneste.symbiote
+package hr.bozmund.symbiote
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
