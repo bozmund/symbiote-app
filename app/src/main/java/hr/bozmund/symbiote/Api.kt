@@ -6,6 +6,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Task model as returned by the orchestrator's /api/v1/tasks. */
 data class Task(
@@ -74,40 +76,43 @@ class Api(private val base: String, private val token: String) {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private fun request(path: String, method: String, body: String? = null): String {
-        val url = if (base.endsWith("/")) base.dropLast(1) else base
-        val builder = Request.Builder().url("$url$path")
-        if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
-        builder.method(method, body?.toRequestBody("application/json".toMediaType())
-            ?: if (method == "GET") null else "".toRequestBody("application/json".toMediaType()))
-        http.newCall(builder.build()).execute().use { resp ->
-            val text = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) throw ApiException(resp.code, text)
-            return text
+    // Blocking execute() on the main thread dies with NetworkOnMainThreadException
+    // (and its null message renders as "API: null"), so every call hops to IO.
+    private suspend fun request(path: String, method: String, body: String? = null): String =
+        withContext(Dispatchers.IO) {
+            val url = if (base.endsWith("/")) base.dropLast(1) else base
+            val builder = Request.Builder().url("$url$path")
+            if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+            builder.method(method, body?.toRequestBody("application/json".toMediaType())
+                ?: if (method == "GET") null else "".toRequestBody("application/json".toMediaType()))
+            http.newCall(builder.build()).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) throw ApiException(resp.code, text)
+                text
+            }
         }
-    }
 
     data class Health(val ok: Boolean, val shadow: Boolean, val simulate: Boolean, val tasks: Int)
 
-    fun health(): Health =
+    suspend fun health(): Health =
         JSONObject(request("/api/v1/health", "GET")).let {
             Health(it.optBoolean("ok"), it.optBoolean("shadow"), it.optBoolean("simulate"), it.optInt("tasks"))
         }
 
-    fun tasks(): List<Task> =
+    suspend fun tasks(): List<Task> =
         JSONObject(request("/api/v1/tasks", "GET"))
             .getJSONArray("tasks")
             .let { a -> (0 until a.length()).map { Task.fromJson(a.getJSONObject(it)) } }
 
-    fun task(id: String): Task =
+    suspend fun task(id: String): Task =
         Task.fromJson(JSONObject(request("/api/v1/tasks/$id", "GET")))
 
-    fun action(id: String, name: String): String {
+    suspend fun action(id: String, name: String): String {
         val resp = request("/api/v1/tasks/$id/$name", "POST")
         return JSONObject(resp).optString("state")
     }
 
-    fun sendCredentials(environment: String, username: String, password: String): Boolean {
+    suspend fun sendCredentials(environment: String, username: String, password: String): Boolean {
         val body = JSONObject()
             .put("environment", environment)
             .put("username", username)
@@ -116,7 +121,7 @@ class Api(private val base: String, private val token: String) {
         return true
     }
 
-    fun tick(force: Boolean = false): Boolean {
+    suspend fun tick(force: Boolean = false): Boolean {
         request("/api/v1/tick${if (force) "?force=1" else ""}", "POST")
         return true
     }

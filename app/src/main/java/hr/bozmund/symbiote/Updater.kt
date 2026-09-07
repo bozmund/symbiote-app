@@ -10,6 +10,8 @@ import okhttp3.Request
 import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Self-update for the private-repo app:
@@ -39,8 +41,8 @@ object Updater {
 
     data class Release(val tag: String, val apkUrl: String, val publishedAt: String)
 
-    /** Newest releases first. */
-    fun releases(ghToken: String, count: Int = 3): List<Release> {
+    /** Newest releases first. (suspend: the blocking execute() must not run on the main thread.) */
+    suspend fun releases(ghToken: String, count: Int = 3): List<Release> = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("https://api.github.com/repos/$REPO/releases?per_page=$count")
             .header("Authorization", "Bearer $ghToken")
@@ -49,7 +51,7 @@ object Updater {
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw Exception("GitHub: HTTP ${resp.code}")
             val arr = JSONArray(resp.body?.string() ?: "[]")
-            return (0 until arr.length()).map { i ->
+            (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 val assets = o.optJSONArray("assets") ?: JSONArray()
                 val apk = (0 until assets.length()).firstNotNullOfOrNull { j ->
@@ -64,30 +66,32 @@ object Updater {
     }
 
     /** Download [url] to cacheDir/apks/<tag>.apk; onProgress(0..100). */
-    fun download(context: Context, ghToken: String, url: String, tag: String,
-                 onProgress: (Int) -> Unit): File {
-        val dir = File(context.cacheDir, "apks").apply { mkdirs() }
-        val dest = File(dir, "symbiote-app-$tag.apk")
-        val req = Request.Builder().url(url).header("Authorization", "Bearer $ghToken").build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw Exception("download: HTTP ${resp.code}")
-            val body = resp.body ?: throw Exception("empty response body")
-            val total = body.contentLength()
-            val tmp = File(dir, dest.name + ".part")
-            tmp.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
-                var got = 0L
-                while (true) {
-                    val n = body.byteStream().read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    got += n
-                    if (total > 0) onProgress(((got * 100) / total).toInt())
+    suspend fun download(context: Context, ghToken: String, url: String, tag: String,
+                         onProgress: (Int) -> Unit): File {
+        return withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "apks").apply { mkdirs() }
+            val dest = File(dir, "symbiote-app-$tag.apk")
+            val req = Request.Builder().url(url).header("Authorization", "Bearer $ghToken").build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw Exception("download: HTTP ${resp.code}")
+                val body = resp.body ?: throw Exception("empty response body")
+                val total = body.contentLength()
+                val tmp = File(dir, dest.name + ".part")
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var got = 0L
+                    while (true) {
+                        val n = body.byteStream().read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        got += n
+                        if (total > 0) onProgress(((got * 100) / total).toInt())
+                    }
                 }
+                if (!tmp.renameTo(dest)) throw Exception("could not move $tmp into place")
             }
-            if (!tmp.renameTo(dest)) throw Exception("could not move $tmp into place")
+            dest
         }
-        return dest
     }
 
     /** Launch the system package installer for a downloaded APK. */
