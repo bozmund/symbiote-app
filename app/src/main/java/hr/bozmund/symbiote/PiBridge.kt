@@ -118,6 +118,9 @@ class PiBridgeModel(
         val streaming: Boolean = false,
         val clients: Int = 0,
         val messages: List<ChatMsg> = emptyList(),
+        val historyTruncated: Boolean = false,
+        val historyTotalEntries: Int = 0,
+        val activeTool: String? = null,
         val pendingDialog: DialogReq? = null,
         val dialogInfo: String? = null, // "answered on another device"
         val error: String? = null,
@@ -133,6 +136,8 @@ class PiBridgeModel(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        // Keeps a tailnet/mobile radio from silently dropping an idle socket.
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
     @Volatile private var ws: WebSocket? = null
     private var connectJob: Job? = null
@@ -281,7 +286,12 @@ class PiBridgeModel(
                 val key = msg.optStringOrNull("session")
                 val msgs = buildMessages(msg.optJSONArray("entries"))
                 _state.update {
-                    it.copy(currentKey = key ?: it.currentKey, messages = msgs)
+                    it.copy(
+                        currentKey = key ?: it.currentKey,
+                        messages = msgs,
+                        historyTruncated = msg.optBoolean("historyTruncated", false),
+                        historyTotalEntries = msg.optInt("historyTotalEntries", msgs.size),
+                    )
                 }
                 rememberLastKey(key)
             }
@@ -311,11 +321,11 @@ class PiBridgeModel(
 
     private fun handleEvent(e: JSONObject) {
         when (e.optString("type")) {
-            "agent_start" -> _state.update { it.copy(streaming = true, status = "working…") }
+            "agent_start" -> _state.update { it.copy(streaming = true, status = "Working") }
 
             "agent_settled" -> {
                 synchronized(pendingEchoes) { pendingEchoes.clear() }
-                _state.update { it.copy(streaming = false, status = "idle") }
+                _state.update { it.copy(streaming = false, status = "Ready", activeTool = null) }
                 maybeNotifySettled()
             }
 
@@ -383,7 +393,7 @@ class PiBridgeModel(
                         ),
                     )
                     toolIndex[toolCallId] = msgs.lastIndex
-                    it.copy(messages = msgs)
+                    it.copy(messages = msgs, activeTool = e.optString("toolName", "tool"), status = "Running ${e.optString("toolName", "tool")}")
                 }
             }
 
@@ -400,7 +410,7 @@ class PiBridgeModel(
                     if (i >= it.messages.size) return@update it
                     val msgs = it.messages.toMutableList()
                     msgs[i] = msgs[i].copy(streaming = false)
-                    it.copy(messages = msgs)
+                    it.copy(messages = msgs, activeTool = null)
                 }
             }
 
@@ -500,6 +510,9 @@ class PiBridgeModel(
         _state.update {
             it.copy(
                 messages = emptyList(),
+                historyTruncated = false,
+                historyTotalEntries = 0,
+                activeTool = null,
                 pendingDialog = null,
                 dialogInfo = null,
                 currentKey = if (key == "new") null else key,

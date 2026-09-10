@@ -233,6 +233,7 @@ fun PiChatScreen(
                 IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings") }
             },
         )
+        LiveStatusBar(ui)
         when (ui.conn) {
             PiBridgeModel.Conn.Down -> Text(
                 "Disconnected — ${ui.status.ifBlank { "retrying" }}",
@@ -259,6 +260,21 @@ fun PiChatScreen(
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (ui.historyTruncated) {
+                item(key = "history-truncated") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            "Showing the latest activity from a long session (${ui.historyTotalEntries} events total). Live updates appear below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
             if (ui.messages.isEmpty()) {
                 item(key = "empty") {
                     Text(
@@ -285,6 +301,41 @@ fun PiChatScreen(
             onMicTap = { micTap() },
             recordStartMs = recordStartMs,
         )
+    }
+}
+
+@Composable
+private fun LiveStatusBar(ui: PiBridgeModel.UiState) {
+    val connected = ui.conn is PiBridgeModel.Conn.Up
+    val active = ui.streaming || ui.activeTool != null
+    val label = when {
+        !connected -> "Offline"
+        ui.activeTool != null -> "Working · ${ui.activeTool}"
+        active -> "Working"
+        else -> "Live · ready"
+    }
+    Surface(
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier.size(8.dp).clip(CircleShape).background(
+                    when {
+                        !connected -> MaterialTheme.colorScheme.error
+                        active -> MaterialTheme.colorScheme.primary
+                        else -> Color(0xFF48C78E)
+                    },
+                ),
+            )
+            if (active) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp)
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            if (connected && !active) Text("Updates connected", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 @Composable
@@ -388,7 +439,7 @@ fun MessageRow(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
 
 @Composable
 fun ToolCard(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
-    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)) {
         Column(Modifier.padding(8.dp).fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.secondary)
@@ -404,19 +455,16 @@ fun ToolCard(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
                 Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
             if (msg.toolOutput.isNotBlank()) {
-                val lines = msg.toolOutput.split('\n')
-                val shown = if (expanded) tail(msg.toolOutput, 4000)
-                else lines.subList((lines.size - 3).coerceAtLeast(0), lines.size).joinToString("\n")
-                Text(
-                    shown,
+                TextButton(onClick = onToggle) {
+                    Text(if (expanded) "hide output" else "view output")
+                }
+                if (expanded) Text(
+                    tail(msg.toolOutput, 4000),
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                TextButton(onClick = onToggle) {
-                    Text(if (expanded) "collapse" else "full output")
-                }
             }
         }
     }

@@ -6,12 +6,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,7 +39,7 @@ class MainActivity : ComponentActivity() {
             override fun onActivityDestroyed(activity: android.app.Activity) = Unit
         })
         intent?.getStringExtra(EXTRA_SESSION)?.let { PendingOpen.store(this, it) }
-        setContent { MaterialTheme { Root(Modifier.fillMaxSize(), crashCount) } }
+        setContent { MaterialTheme(colorScheme = SymbioteDark) { Root(Modifier.fillMaxSize(), crashCount) } }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -50,6 +52,22 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_SESSION = "hr.bozmund.symbiote.session"
     }
 }
+
+private val SymbioteDark = darkColorScheme(
+    primary = Color(0xFF9CCAFF),
+    onPrimary = Color(0xFF003258),
+    primaryContainer = Color(0xFF123D63),
+    onPrimaryContainer = Color(0xFFD4E8FF),
+    secondary = Color(0xFFA9D0B8),
+    secondaryContainer = Color(0xFF203B2B),
+    background = Color(0xFF101419),
+    onBackground = Color(0xFFE1E7ED),
+    surface = Color(0xFF101419),
+    onSurface = Color(0xFFE1E7ED),
+    surfaceVariant = Color(0xFF1E2730),
+    onSurfaceVariant = Color(0xFFC2CDD7),
+    error = Color(0xFFFFB4AB),
+)
 
 /** Pi is the entire app. Work/ADO remains a separate server concern, never a mobile tab. */
 @Composable
