@@ -427,7 +427,9 @@ fun MessageRow(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
         }
         "assistant" -> Column(Modifier.fillMaxWidth()) {
             if (msg.thinking.isNotBlank()) {
-                ThinkingSection(text = msg.thinking, expanded = expanded, onToggle = onToggle)
+                // During generation reasoning is live content, not a hidden
+                // debug panel. Completed reasoning stays collapsible.
+                ThinkingSection(text = msg.thinking, expanded = expanded || msg.streaming, onToggle = onToggle)
             }
             if (msg.text.isNotBlank() || msg.streaming) {
                 Text(msg.text + if (msg.streaming) " ▍" else "", style = MaterialTheme.typography.bodyLarge)

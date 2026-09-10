@@ -711,8 +711,13 @@ class PiBridgeModel(
         if (entries == null) return emptyList()
         val msgs = mutableListOf<ChatMsg>()
         val tools = HashMap<String, Int>()
-        for (i in 0 until entries.length()) {
-            val e = entries.optJSONObject(i) ?: continue
+        // pi's get_entries traverses from the current leaf towards the root.
+        // Sort its timestamped records before displaying: newest chat content
+        // must always be at the bottom, like a normal conversation.
+        val ordered = (0 until entries.length())
+            .mapNotNull { index -> entries.optJSONObject(index)?.let { index to it } }
+            .sortedWith(compareBy<Pair<Int, JSONObject>> { it.second.optString("timestamp", "") }.thenBy { it.first })
+        for ((_, e) in ordered) {
             if (e.optString("type") != "message") continue
             val m = e.optJSONObject("message") ?: continue
             when (m.optString("role")) {
