@@ -19,8 +19,8 @@ android {
         applicationId = "hr.bozmund.symbiote"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         // Required for the androidTest smoke test: without it AGP defaults to
         // the legacy android.test.InstrumentationTestRunner, which does a slow
         // full-DexFile APK scan at startup (ANR on emulators) and cannot run
@@ -74,6 +74,7 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.google.firebase:firebase-messaging:24.0.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     // Instrumentation smoke test (runs on the emulator via
     // gradle :app:connectedDebugAndroidTest — see README).

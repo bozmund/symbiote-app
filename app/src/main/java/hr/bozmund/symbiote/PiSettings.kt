@@ -19,6 +19,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,6 +40,24 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
     var base by remember { mutableStateOf(settings.piBaseFlow.value) }
     var token by remember { mutableStateOf(settings.piTokenFlow.value) }
     var result by remember { mutableStateOf("") }
+    val pairScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
+        val value = scan.contents
+        if (value.isNullOrBlank()) {
+            result = "Pairing cancelled."
+        } else {
+            result = "Pairing…"
+            CoroutineScope(Dispatchers.Main).launch {
+                result = runCatching { Pairing.claim(context, value) }.fold(
+                    onSuccess = {
+                        base = settings.piBaseFlow.value
+                        token = settings.piTokenFlow.value
+                        "Paired securely. Return to chat to connect."
+                    },
+                    onFailure = { "Pairing failed: ${it.message ?: "invalid or expired QR"}" },
+                )
+            }
+        }
+    }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -54,6 +78,17 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
             )
             Text(
                 "Use http://100.102.154.63:8096 while connected to Tailscale. Port 8095 is not chat.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = {
+                pairScanner.launch(ScanOptions().apply {
+                    setPrompt("Scan the QR shown by symbiote-pair-phone")
+                    setBeepEnabled(false)
+                    setOrientationLocked(false)
+                })
+            }) { Text("Pair phone by QR") }
+            Text(
+                "On Mony, run: sudo symbiote-pair-phone. The QR expires after five minutes and can only be used once.",
                 style = MaterialTheme.typography.bodySmall,
             )
             OutlinedTextField(
