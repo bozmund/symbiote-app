@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Send
@@ -38,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * Pi tab: ChatGPT-style session list + live chat against the mony pi bridge.
@@ -174,6 +179,14 @@ fun PiChatScreen(
         val last = info.visibleItemsInfo.lastOrNull()
         nearBottom = last == null || last.index >= info.totalItemsCount - 3
     }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()
+            (last?.index ?: 0) to listState.layoutInfo.totalItemsCount
+        }.collectLatest { (lastIndex, total) ->
+            nearBottom = total == 0 || lastIndex >= total - 3
+        }
+    }
     LaunchedEffect(ui.messages) {
         if (ui.messages.isNotEmpty() && nearBottom) listState.animateScrollToItem(ui.messages.lastIndex)
     }
@@ -254,12 +267,13 @@ fun PiChatScreen(
         ui.dialogInfo?.let {
             Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(horizontal = 16.dp))
         }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Box(Modifier.weight(1f)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             if (ui.historyTruncated) {
                 item(key = "history-truncated") {
                     Surface(
@@ -288,6 +302,16 @@ fun PiChatScreen(
             items(ui.messages, key = { it.key }) { msg ->
                 MessageRow(msg, expanded = msg.key in expandedKeys) {
                     expandedKeys = if (msg.key in expandedKeys) expandedKeys - msg.key else expandedKeys + msg.key
+                }
+            }
+            }
+            if (!nearBottom && ui.messages.isNotEmpty()) {
+                FloatingActionButton(
+                    onClick = { kotlinx.coroutines.MainScope().launch { listState.animateScrollToItem(ui.messages.lastIndex) } },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Icon(Icons.Filled.ArrowDownward, contentDescription = "Scroll to newest message")
                 }
             }
         }
