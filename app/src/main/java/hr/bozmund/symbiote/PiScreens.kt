@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -172,6 +173,7 @@ fun PiChatScreen(
     var pendingMic by remember { mutableStateOf(false) }
     var recordStartMs by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
     var nearBottom by remember { mutableStateOf(true) }
 
     LaunchedEffect(ui.messages.size) {
@@ -307,8 +309,9 @@ fun PiChatScreen(
             }
             if (!nearBottom && ui.messages.isNotEmpty()) {
                 FloatingActionButton(
-                    onClick = { kotlinx.coroutines.MainScope().launch { listState.animateScrollToItem(ui.messages.lastIndex) } },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    onClick = { scrollScope.launch { listState.animateScrollToItem(ui.messages.lastIndex) } },
+                    // Keep it clear of Android's Back gesture area in immersive mode.
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Icon(Icons.Filled.ArrowDownward, contentDescription = "Scroll to newest message")
