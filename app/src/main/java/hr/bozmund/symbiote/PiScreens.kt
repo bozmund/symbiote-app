@@ -86,7 +86,15 @@ fun PiTab(modifier: Modifier = Modifier, onSettings: () -> Unit) {
     val ui by model.state.collectAsStateWithLifecycle()
     var showSessions by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(model) { model.connect() }
+    LaunchedEffect(model) {
+        // A notification target wins over the last chat; otherwise restore the
+        // last session pointer after an app/process restart. openSession stores
+        // the key before the socket is ready and PiBridgeModel sends it onOpen.
+        val target = PendingOpen.consume(context) ?: model.lastSessionKey()
+        if (!target.isNullOrBlank()) model.openSession(target)
+        model.connect()
+        PushRegistration.refresh(context, piBase, piToken)
+    }
     DisposableEffect(model) { onDispose { model.disconnect() } }
 
     // One-time notification permission (Android 13+) so "done" pushes work.

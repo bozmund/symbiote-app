@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The tracked source remains buildable before the Firebase console is set up.
+// google-services.json is intentionally untracked and activates this plugin
+// only in configured developer/release builds.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "hr.bozmund.symbiote"
     compileSdk = 35
@@ -12,8 +19,8 @@ android {
         applicationId = "hr.bozmund.symbiote"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // Required for the androidTest smoke test: without it AGP defaults to
         // the legacy android.test.InstrumentationTestRunner, which does a slow
         // full-DexFile APK scan at startup (ANR on emulators) and cannot run
@@ -65,6 +72,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.json:json:20240303")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.google.firebase:firebase-messaging:24.0.3")
 
     // Instrumentation smoke test (runs on the emulator via
     // gradle :app:connectedDebugAndroidTest — see README).
