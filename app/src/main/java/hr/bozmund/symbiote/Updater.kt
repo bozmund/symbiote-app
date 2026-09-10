@@ -41,6 +41,32 @@ object Updater {
 
     data class Release(val tag: String, val apkUrl: String, val publishedAt: String)
 
+    /** Download the signed build staged on Mony's authenticated bridge. */
+    suspend fun downloadFromBridge(context: Context, bridge: String, token: String,
+                                   onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "apks").apply { mkdirs() }
+        val dest = File(dir, "symbiote-latest.apk")
+        val req = Request.Builder().url(bridge.trimEnd('/') + "/app/latest.apk")
+            .header("Authorization", "Bearer $token").build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw Exception("Mony update: HTTP ${resp.code}")
+            val body = resp.body ?: throw Exception("empty update response")
+            val total = body.contentLength()
+            val tmp = File(dir, dest.name + ".part")
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024); var got = 0L
+                while (true) {
+                    val n = body.byteStream().read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n); got += n
+                    if (total > 0) onProgress(((got * 100) / total).toInt())
+                }
+            }
+            if (!tmp.renameTo(dest)) throw Exception("could not stage update")
+        }
+        dest
+    }
+
     /** Newest releases first. (suspend: the blocking execute() must not run on the main thread.) */
     suspend fun releases(ghToken: String, count: Int = 3): List<Release> = withContext(Dispatchers.IO) {
         val req = Request.Builder()

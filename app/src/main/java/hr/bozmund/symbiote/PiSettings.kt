@@ -40,6 +40,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
     var base by remember { mutableStateOf(settings.piBaseFlow.value) }
     var token by remember { mutableStateOf(settings.piTokenFlow.value) }
     var result by remember { mutableStateOf("") }
+    var updateBusy by remember { mutableStateOf(false) }
     val pairScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val value = scan.contents
         if (value.isNullOrBlank()) {
@@ -105,6 +106,22 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
                 settings.setPiToken(token)
                 result = "Saved. Return to chat to reconnect."
             }) { Text("Save") }
+            Button(enabled = !updateBusy && token.isNotBlank(), onClick = {
+                updateBusy = true
+                result = "Downloading update…"
+                CoroutineScope(Dispatchers.Main).launch {
+                    result = runCatching {
+                        val apk = Updater.downloadFromBridge(context, base, token) { p -> result = "Downloading update… $p%" }
+                        Updater.install(context, apk)
+                        "Opening Android installer…"
+                    }.getOrElse { "Update failed: ${it.message ?: "unknown error"}" }
+                    updateBusy = false
+                }
+            }) { Text(if (updateBusy) "Updating…" else "Update app from Mony") }
+            Text(
+                "Downloads the latest signed build directly from Mony. Android will ask once to confirm installation.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             if (result.isNotBlank()) Text(result, modifier = Modifier.padding(top = 12.dp))
             if (crashCount > 0) {
                 Text(
