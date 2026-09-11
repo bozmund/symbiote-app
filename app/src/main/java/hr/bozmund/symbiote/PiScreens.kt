@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -371,25 +373,50 @@ private fun LiveStatusBar(ui: PiBridgeModel.UiState) {
     }
 }
 
+/**
+ * The bridge sends a plain-text snapshot of the desktop tmux pane, about 170
+ * columns wide. Wrapped onto a phone, every full-width line became 4-5 lines and
+ * Pi's box-drawing dividers became a dozen rows of dashes. Keep lines unwrapped
+ * (long ones scroll sideways), drop trailing padding, shorten divider lines and
+ * collapse runs of blank lines.
+ */
+internal fun tidyTerminalText(text: String): String {
+    val divider = Regex("^[\\s\u2500\u2501\u2550\u254C\u2504_-]{12,}$")
+    val short = "\u2500".repeat(24)
+    val out = ArrayList<String>()
+    for (raw in text.lines()) {
+        val line = raw.trimEnd()
+        val next = if (line.isNotEmpty() && divider.matches(line)) short else line
+        if (next.isEmpty() && (out.isEmpty() || out.last().isEmpty())) continue
+        if (next == short && out.lastOrNull() == short) continue
+        out.add(next)
+    }
+    while (out.isNotEmpty() && out.last().isEmpty()) out.removeAt(out.lastIndex)
+    return out.joinToString("\n")
+}
+
 @Composable
 private fun TerminalLivePanel(text: String) {
+    val shown = remember(text) { if (text.isBlank()) "Waiting for Pi terminal output\u2026" else tidyTerminalText(text) }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Color(0xFF111318),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
-            Text("Live from Mony · Konsole", style = MaterialTheme.typography.labelLarge, color = Color(0xFF9BCBFF))
+            Text("Live from Mony \u00B7 Konsole", style = MaterialTheme.typography.labelLarge, color = Color(0xFF9BCBFF))
             Text(
-                if (text.isBlank()) "Waiting for Pi terminal output…" else text,
+                shown,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFE1E5EC),
-                modifier = Modifier.padding(top = 8.dp),
+                softWrap = false,
+                modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
             )
         }
     }
 }
+
 @Composable
 fun ComposerRow(
     ui: PiBridgeModel.UiState,
@@ -401,61 +428,73 @@ fun ComposerRow(
     onMicTap: () -> Unit,
     recordStartMs: Long,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        if (ui.recording) {
-            val secs by produceState(0f) {
-                while (true) {
-                    value = (SystemClock.elapsedRealtime() - recordStartMs) / 1000f
-                    delay(250)
+    // While Pi is working the row used to hold mic + field + Queue + Steer + Stop.
+    // On a phone the buttons left the text field about 30 dp, so its label wrapped
+    // one letter per line. The turn controls now sit on their own row below it.
+    Column(Modifier.fillMaxWidth().padding(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            if (ui.recording) {
+                val secs by produceState(0f) {
+                    while (true) {
+                        value = (SystemClock.elapsedRealtime() - recordStartMs) / 1000f
+                        delay(250)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.pointerClick(onMicTap)) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red))
+                        Text("  ${secs.toLong()}s \u2014 tap to stop", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            } else {
+                IconButton(onClick = onMicTap, enabled = !ui.transcribing) {
+                    if (ui.transcribing) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.Mic, contentDescription = "Record voice")
+                    }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.pointerClick(onMicTap)) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red))
-                    Text("  ${secs.toLong()}s — tap to stop", style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        } else {
-            IconButton(onClick = onMicTap, enabled = !ui.transcribing) {
-                if (ui.transcribing) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Filled.Mic, contentDescription = "Record voice")
+            OutlinedTextField(
+                value = input,
+                onValueChange = onInput,
+                label = { Text(if (ui.streaming) "Add to this turn\u2026" else "Message\u2026 (tap mic to dictate)") },
+                modifier = Modifier.weight(1f),
+                minLines = 1,
+                maxLines = 4,
+            )
+            if (!ui.streaming) {
+                Button(onClick = onSend, enabled = input.isNotBlank() && !ui.transcribing) {
+                    Icon(Icons.Filled.Send, contentDescription = null)
+                    Text(" Send")
                 }
             }
         }
-        OutlinedTextField(
-            value = input,
-            onValueChange = onInput,
-            label = { Text(if (ui.streaming) "Add to this turn…" else "Message… (tap mic to dictate)") },
-            modifier = Modifier.weight(1f),
-            minLines = 1,
-            maxLines = 4,
-        )
         if (ui.streaming) {
-            OutlinedButton(onClick = onQueue, enabled = input.isNotBlank()) {
-                Text("Queue")
-            }
-            Button(onClick = onSend, enabled = input.isNotBlank()) {
-                Icon(Icons.Filled.Send, contentDescription = null)
-                Text(" Steer")
-            }
-            OutlinedButton(onClick = onStop) {
-                Icon(Icons.Filled.Stop, contentDescription = null)
-            }
-        } else {
-            Button(onClick = onSend, enabled = input.isNotBlank() && !ui.transcribing) {
-                Icon(Icons.Filled.Send, contentDescription = null)
-                Text(" Send")
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(onClick = onQueue, enabled = input.isNotBlank()) {
+                    Text("Queue")
+                }
+                Button(onClick = onSend, enabled = input.isNotBlank()) {
+                    Icon(Icons.Filled.Send, contentDescription = null)
+                    Text(" Steer")
+                }
+                OutlinedButton(onClick = onStop) {
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop")
+                }
             }
         }
     }
