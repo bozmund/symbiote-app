@@ -50,6 +50,7 @@ data class PiSession(
     val size: Long,
     val live: Boolean,
     val streaming: Boolean,
+    val terminal: Boolean,
 ) {
     companion object {
         fun fromJson(o: JSONObject): PiSession = PiSession(
@@ -61,6 +62,7 @@ data class PiSession(
             size = o.optLong("size"),
             live = o.optBoolean("live"),
             streaming = o.optBoolean("streaming"),
+            terminal = o.optBoolean("terminal"),
         )
     }
 }
@@ -127,6 +129,9 @@ class PiBridgeModel(
         val transcribing: Boolean = false,
         val recording: Boolean = false,
         val status: String = "",
+        /** Ephemeral screen mirror for a Pi session owned by Konsole/tmux. */
+        val terminalOwned: Boolean = false,
+        val terminalText: String = "",
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -266,6 +271,7 @@ class PiBridgeModel(
                         model = msg.optStringOrNull("model") ?: it.model,
                         streaming = msg.optBoolean("isStreaming", it.streaming),
                         clients = msg.optInt("clients", 0),
+                        terminalOwned = msg.optString("source") == "terminal" || it.terminalOwned,
                     )
                 }
                 // A prompt that arrived before the session existed goes out now.
@@ -295,6 +301,13 @@ class PiBridgeModel(
                 }
                 rememberLastKey(key)
             }
+            "terminal_snapshot" -> {
+                val key = msg.optStringOrNull("session")
+                _state.update {
+                    if (key != null && key != it.currentKey) it
+                    else it.copy(terminalOwned = true, terminalText = msg.optString("text"), streaming = true, status = "Konsole live")
+                }
+            }
             "event" -> msg.optJSONObject("e")?.let { handleEvent(it) }
             "system" -> handleSystem(msg.optString("k"), msg)
             else -> {}
@@ -313,7 +326,7 @@ class PiBridgeModel(
                     _state.update { if (it.dialogInfo == info) it.copy(dialogInfo = null) else it }
                 }
             }
-            "error", "process_error", "watch_error", "inject_error" ->
+            "error", "process_error", "watch_error", "inject_error", "terminal_lost" ->
                 _state.update { it.copy(error = msg.optString("error")) }
             else -> {}
         }
@@ -516,6 +529,9 @@ class PiBridgeModel(
                 pendingDialog = null,
                 dialogInfo = null,
                 currentKey = if (key == "new") null else key,
+                currentSessionId = null,
+                terminalOwned = false,
+                terminalText = "",
                 status = "opening…",
             )
         }
@@ -536,6 +552,11 @@ class PiBridgeModel(
         val t = text.trim()
         if (t.isEmpty()) return
         val st = state.value
+        if (st.terminalOwned) {
+            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t), status = "sent to Konsole") }
+            ws?.send(JSONObject().put("v", 1).put("op", "terminal_input").put("text", t).put("send", true).toString())
+            return
+        }
         if (st.currentSessionId == null && !st.streaming) {
             openSession("new")
             _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t)) }
@@ -571,6 +592,10 @@ class PiBridgeModel(
     }
 
     fun stop() {
+        if (state.value.terminalOwned) {
+            note("Stop this Konsole session from Konsole")
+            return
+        }
         ws?.send(JSONObject().put("v", 1).put("op", "rpc").put("cmd", JSONObject().put("type", "abort")).toString())
         _state.update { it.copy(status = "stopping…") }
     }

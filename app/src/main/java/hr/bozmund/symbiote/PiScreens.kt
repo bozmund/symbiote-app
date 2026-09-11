@@ -189,8 +189,9 @@ fun PiChatScreen(
             nearBottom = total == 0 || lastIndex >= total - 3
         }
     }
-    LaunchedEffect(ui.messages) {
-        if (ui.messages.isNotEmpty() && nearBottom) listState.animateScrollToItem(ui.messages.lastIndex)
+    LaunchedEffect(ui.messages, ui.terminalText) {
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0 && nearBottom) listState.animateScrollToItem(count - 1)
     }
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -291,6 +292,9 @@ fun PiChatScreen(
                     }
                 }
             }
+            if (ui.terminalOwned) {
+                item(key = "konsole-live") { TerminalLivePanel(ui.terminalText) }
+            }
             if (ui.messages.isEmpty()) {
                 item(key = "empty") {
                     Text(
@@ -337,6 +341,7 @@ private fun LiveStatusBar(ui: PiBridgeModel.UiState) {
     val active = ui.streaming || ui.activeTool != null
     val label = when {
         !connected -> "Offline"
+        ui.terminalOwned -> "Konsole live"
         ui.activeTool != null -> "Working · ${ui.activeTool}"
         active -> "Working"
         else -> "Live · ready"
@@ -362,6 +367,26 @@ private fun LiveStatusBar(ui: PiBridgeModel.UiState) {
             if (active) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp)
             Text(label, style = MaterialTheme.typography.labelLarge)
             if (connected && !active) Text("Updates connected", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun TerminalLivePanel(text: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF111318),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Live from Mony · Konsole", style = MaterialTheme.typography.labelLarge, color = Color(0xFF9BCBFF))
+            Text(
+                if (text.isBlank()) "Waiting for Pi terminal output…" else text,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFE1E5EC),
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
 }
