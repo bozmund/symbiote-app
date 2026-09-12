@@ -53,7 +53,8 @@ jobs:
             export ANDROID_KEY_ALIAS="symbiote-fallback"
             export ANDROID_KEY_PASSWORD="symbiote-fallback"
           fi
-          gradle --no-daemon assembleRelease
+          # Unit tests gate the release: a failing test publishes nothing.
+          gradle --no-daemon testReleaseUnitTest assembleRelease
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -63,16 +64,24 @@ jobs:
 
       # Every green build becomes a release, so
       # https://github.com/bozmund/symbiote-app/releases/latest
-      # always points at the newest installable APK.
+      # always points at the newest installable APK. The notes must start
+      # with "versionCode: N": the app's updater reads it and offers only a
+      # build newer than the installed one.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          META=app/build/outputs/apk/release/output-metadata.json
+          CODE=$(jq -r '.elements[0].versionCode' "$META")
+          NAME=$(jq -r '.elements[0].versionName' "$META")
           SHA=$(git rev-parse --short HEAD)
-          cp app/build/outputs/apk/release/app-release.apk "symbiote-app-${SHA}.apk"
+          APK="symbiote-app-${NAME}-${CODE}-${SHA}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          NOTES=$(printf 'versionCode: %s\nversionName: %s\n\nBuilt from [%s](%s/%s/commit/%s). Install it from the app (Settings, Check for updates) or side-load it.\n' \
+            "$CODE" "$NAME" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA")
           # Re-runs of the same commit: replace the old release first.
           gh release delete "build-${SHA}" --yes >/dev/null 2>&1 || true
           gh release create "build-${SHA}" \
-            --title "Symbiote app (build ${SHA})" \
-            --notes "Built from [${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}). Side-load onto the phone (allow unknown sources)." \
-            "symbiote-app-${SHA}.apk"
+            --title "Symbiote app ${NAME} (${CODE}) · build ${SHA}" \
+            --notes "$NOTES" \
+            "$APK"

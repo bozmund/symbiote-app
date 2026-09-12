@@ -132,6 +132,12 @@ class PiBridgeModel(
         /** Ephemeral screen mirror for a Pi session owned by Konsole/tmux. */
         val terminalOwned: Boolean = false,
         val terminalText: String = "",
+        /** The chat's history has arrived (until then, no "No messages yet"). */
+        val historyLoaded: Boolean = false,
+        /** Rows that came with the history; rows after these animate in. */
+        val historyCount: Int = 0,
+        /** One line about what Pi is doing, for the working indicator. */
+        val activity: String = "",
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -152,6 +158,8 @@ class PiBridgeModel(
     private val pendingEchoes = java.util.Collections.synchronizedList(arrayListOf<String>())
     /** toolCallId → index in messages (to attach toolResult output). */
     private val toolIndex = HashMap<String, Int>()
+    /** History + streamed entries → rows (guarded by itself: socket thread and UI thread). */
+    private var builder = ChatBuilder()
     @Volatile private var recording: AudioRecord? = null
     private val recordChunks = ByteArrayOutputStream()
     private var recordJob: Job? = null
@@ -265,13 +273,15 @@ class PiBridgeModel(
             "state" -> {
                 val key = msg.optStringOrNull("session")
                 _state.update {
+                    val terminal = msg.optString("source") == "terminal" || it.terminalOwned
                     it.copy(
                         currentKey = key ?: it.currentKey,
                         currentSessionId = msg.optStringOrNull("sessionId") ?: it.currentSessionId,
                         model = msg.optStringOrNull("model") ?: it.model,
-                        streaming = msg.optBoolean("isStreaming", it.streaming),
+                        // A Konsole chat's working state comes from its screen (terminal_snapshot).
+                        streaming = if (terminal) it.streaming else msg.optBoolean("isStreaming", it.streaming),
                         clients = msg.optInt("clients", 0),
-                        terminalOwned = msg.optString("source") == "terminal" || it.terminalOwned,
+                        terminalOwned = terminal,
                     )
                 }
                 // A prompt that arrived before the session existed goes out now.
@@ -290,22 +300,45 @@ class PiBridgeModel(
             }
             "history" -> {
                 val key = msg.optStringOrNull("session")
-                val msgs = buildMessages(msg.optJSONArray("entries"))
+                val fresh = ChatBuilder().apply { addHistory(msg.optJSONArray("entries")) }
+                val msgs = synchronized(this) {
+                    builder = fresh
+                    toolIndex.clear()
+                    toolIndex.putAll(fresh.toolRows)
+                    fresh.messages
+                }
                 _state.update {
                     it.copy(
                         currentKey = key ?: it.currentKey,
                         messages = msgs,
                         historyTruncated = msg.optBoolean("historyTruncated", false),
                         historyTotalEntries = msg.optInt("historyTotalEntries", msgs.size),
+                        historyLoaded = true,
+                        historyCount = msgs.size,
                     )
                 }
                 rememberLastKey(key)
+            }
+            // A finished entry Pi appended to a chat that Konsole owns.
+            "entry" -> {
+                val key = msg.optStringOrNull("session")
+                val entry = msg.optJSONObject("entry") ?: return
+                if (key != null && key != state.value.currentKey) return
+                val msgs = synchronized(this) { if (builder.add(entry)) builder.messages else null } ?: return
+                _state.update { it.copy(messages = msgs) }
             }
             "terminal_snapshot" -> {
                 val key = msg.optStringOrNull("session")
                 _state.update {
                     if (key != null && key != it.currentKey) it
-                    else it.copy(terminalOwned = true, terminalText = msg.optString("text"), streaming = true, status = "Konsole live")
+                    else it.copy(
+                        terminalOwned = true,
+                        terminalText = msg.optString("text"),
+                        // Older bridges send no "busy": assume working, as before.
+                        streaming = msg.optBoolean("busy", true),
+                        activity = msg.optString("activity"),
+                        status = "Konsole live",
+                    )
                 }
             }
             "event" -> msg.optJSONObject("e")?.let { handleEvent(it) }
@@ -519,12 +552,18 @@ class PiBridgeModel(
     fun openSession(key: String) {
         pendingFirstSend = null
         synchronized(pendingEchoes) { pendingEchoes.clear() }
-        toolIndex.clear()
+        synchronized(this) {
+            builder = ChatBuilder()
+            toolIndex.clear()
+        }
         _state.update {
             it.copy(
                 messages = emptyList(),
                 historyTruncated = false,
                 historyTotalEntries = 0,
+                historyLoaded = key == "new",
+                historyCount = 0,
+                activity = "",
                 activeTool = null,
                 pendingDialog = null,
                 dialogInfo = null,
@@ -553,7 +592,12 @@ class PiBridgeModel(
         if (t.isEmpty()) return
         val st = state.value
         if (st.terminalOwned) {
-            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t), status = "sent to Konsole") }
+            // Shown at once; Pi's own record of it replaces the echo when it lands.
+            val msgs = synchronized(this) {
+                builder.echo(t)
+                builder.messages
+            }
+            _state.update { it.copy(messages = msgs, status = "sent to Konsole") }
             ws?.send(JSONObject().put("v", 1).put("op", "terminal_input").put("text", t).put("send", true).toString())
             return
         }
@@ -731,92 +775,9 @@ class PiBridgeModel(
     // Helpers
     // ------------------------------------------------------------------
 
-    /** History entries → chat rows, in content order (text, tool, text, …). */
-    private fun buildMessages(entries: JSONArray?): List<ChatMsg> {
-        if (entries == null) return emptyList()
-        val msgs = mutableListOf<ChatMsg>()
-        val tools = HashMap<String, Int>()
-        // pi's get_entries traverses from the current leaf towards the root.
-        // Sort its timestamped records before displaying: newest chat content
-        // must always be at the bottom, like a normal conversation.
-        val ordered = (0 until entries.length())
-            .mapNotNull { index -> entries.optJSONObject(index)?.let { index to it } }
-            .sortedWith(compareBy<Pair<Int, JSONObject>> { it.second.optString("timestamp", "") }.thenBy { it.first })
-        for ((_, e) in ordered) {
-            if (e.optString("type") != "message") continue
-            val m = e.optJSONObject("message") ?: continue
-            when (m.optString("role")) {
-                "user" -> msgs.add(ChatMsg(uuid(), "user", contentText(m)))
-                "assistant" -> {
-                    var pendingText = ""
-                    var thinking = ""
-                    val flushText = {
-                        if (pendingText.isNotBlank()) {
-                            msgs.add(ChatMsg(uuid(), "assistant", pendingText, thinking = thinking))
-                        }
-                        pendingText = ""
-                        thinking = ""
-                    }
-                    val content = m.optJSONArray("content")
-                    if (content != null) {
-                        for (j in 0 until content.length()) {
-                            val b = content.optJSONObject(j) ?: continue
-                            when (b.optString("type")) {
-                                "text" -> pendingText += b.optString("text")
-                                "thinking" -> thinking += b.optString("thinking")
-                                "toolCall" -> {
-                                    flushText()
-                                    val id = b.optStringOrNull("id") ?: uuid()
-                                    msgs.add(
-                                        ChatMsg(
-                                            uuid(), "tool", "",
-                                            toolName = b.optString("name", "tool"),
-                                            toolArgs = argsSummary(b.optJSONObject("arguments")),
-                                        ),
-                                    )
-                                    tools[id] = msgs.lastIndex
-                                }
-                            }
-                        }
-                    }
-                    flushText()
-                }
-                "toolResult" -> attachToHistoryTool(msgs, tools, m.optStringOrNull("toolCallId"), contentText(m))
-            }
-        }
-        toolIndex.putAll(tools)
-        return msgs
-    }
+    private fun contentText(m: JSONObject): String = piContentText(m)
 
-    private fun attachToHistoryTool(
-        msgs: MutableList<ChatMsg>,
-        tools: Map<String, Int>,
-        toolCallId: String?,
-        output: String,
-    ) {
-        val i = toolCallId?.let { tools[it] } ?: return
-        if (i < msgs.size) msgs[i] = msgs[i].copy(toolOutput = output)
-    }
-
-    private fun contentText(m: JSONObject): String {
-        val content = m.optJSONArray("content") ?: return ""
-        val parts = StringBuilder()
-        for (i in 0 until content.length()) {
-            val b = content.optJSONObject(i) ?: continue
-            if (b.optString("type") == "text") parts.append(b.optString("text", "")).append('\n')
-        }
-        return parts.toString().trim()
-    }
-
-    private fun argsSummary(args: JSONObject?): String {
-        if (args == null) return ""
-        return try {
-            val s = args.toString().replace(Regex("\\s+"), " ")
-            if (s.length > 160) s.take(160).trimEnd() + "…" else s
-        } catch (_: Exception) {
-            ""
-        }
-    }
+    private fun argsSummary(args: JSONObject?): String = piArgsSummary(args)
 
     private fun tail(s: String, n: Int): String =
         if (s.length <= n) s else s.substring(s.length - n)

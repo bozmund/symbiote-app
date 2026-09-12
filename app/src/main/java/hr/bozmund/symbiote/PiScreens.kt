@@ -6,44 +6,73 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -52,7 +81,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,12 +94,15 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -159,7 +194,7 @@ fun PiTab(modifier: Modifier = Modifier, onSettings: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PiChatScreen(
     model: PiBridgeModel,
@@ -169,20 +204,18 @@ fun PiChatScreen(
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     var expandedKeys by remember { mutableStateOf(setOf<String>()) }
     var pendingMic by remember { mutableStateOf(false) }
     var recordStartMs by remember { mutableStateOf(0L) }
+    var showTerminal by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     var nearBottom by remember { mutableStateOf(true) }
+    // Rows that already played their entrance; the history a chat opens with never animates.
+    val entered = remember(ui.currentKey) { HashSet<String>() }
+    val update by Updater.available.collectAsStateWithLifecycle()
 
-    LaunchedEffect(ui.messages.size) {
-        val info = listState.layoutInfo
-        val last = info.visibleItemsInfo.lastOrNull()
-        nearBottom = last == null || last.index >= info.totalItemsCount - 3
-    }
     LaunchedEffect(listState) {
         snapshotFlow {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()
@@ -191,7 +224,8 @@ fun PiChatScreen(
             nearBottom = total == 0 || lastIndex >= total - 3
         }
     }
-    LaunchedEffect(ui.messages, ui.terminalText) {
+    // Follow new content only when the reader is already near the bottom.
+    LaunchedEffect(ui.messages, ui.streaming) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0 && nearBottom) listState.animateScrollToItem(count - 1)
     }
@@ -229,42 +263,29 @@ fun PiChatScreen(
             windowInsets = WindowInsets(0, 0, 0, 0),
             title = {
                 Column {
-                    Text(sessionTitle(ui), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ui.model?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                        if (ui.clients > 0) Text(
-                            "${ui.clients} device${if (ui.clients == 1) "" else "s"}",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                        if (ui.streaming) {
-                            CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp)
-                            Text("working…", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
+                    Text(sessionTitle(ui), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    ConnectionLine(ui)
                 }
             },
             navigationIcon = {
                 IconButton(onClick = onOpenSessions) { Icon(Icons.Outlined.Menu, contentDescription = "Open sessions") }
             },
             actions = {
+                if (ui.terminalOwned) {
+                    IconButton(onClick = { showTerminal = true }) { Icon(Icons.Outlined.Terminal, contentDescription = "Show the Konsole screen") }
+                }
                 IconButton(onClick = onNew) { Icon(Icons.Filled.Add, contentDescription = "New chat") }
                 IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, contentDescription = "Settings") }
             },
         )
-        LiveStatusBar(ui)
-        when (ui.conn) {
-            PiBridgeModel.Conn.Down -> Text(
-                "Disconnected — ${ui.status.ifBlank { "retrying" }}",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            PiBridgeModel.Conn.Connecting -> Text(
-                "Connecting…",
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            else -> {}
+        AnimatedVisibility(visible = update != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().clickable(onClick = onSettings)) {
+                Text(
+                    "Version ${update?.versionName ?: ""} is available · tap to install",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
         ui.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp))
@@ -276,49 +297,60 @@ fun PiChatScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-            if (ui.historyTruncated) {
-                item(key = "history-truncated") {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
+                if (ui.historyTruncated) {
+                    item(key = "history-truncated") {
                         Text(
-                            "Showing the latest activity from a long session (${ui.historyTotalEntries} events total). Live updates appear below.",
-                            style = MaterialTheme.typography.bodySmall,
+                            "Showing the latest part of a long chat (${ui.historyTotalEntries} events in total).",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-            }
-            if (ui.terminalOwned) {
-                item(key = "konsole-live") { TerminalLivePanel(ui.terminalText) }
-            }
-            if (ui.messages.isEmpty()) {
-                item(key = "empty") {
-                    Text(
-                        "No messages yet. Say something, or tap the mic to dictate.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp),
-                    )
+                if (!ui.historyLoaded && ui.currentKey != null) {
+                    item(key = "loading") {
+                        WorkingIndicator("Loading chat…", Modifier.animateItem())
+                    }
+                } else if (ui.messages.isEmpty() && !ui.streaming) {
+                    item(key = "empty") {
+                        Text(
+                            "No messages yet. Say something, or tap the mic to dictate.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 24.dp).animateItem(),
+                        )
+                    }
                 }
-            }
-            items(ui.messages, key = { it.key }) { msg ->
-                MessageRow(msg, expanded = msg.key in expandedKeys) {
-                    expandedKeys = if (msg.key in expandedKeys) expandedKeys - msg.key else expandedKeys + msg.key
+                itemsIndexed(ui.messages, key = { _, m -> m.key }) { index, msg ->
+                    val animate = index >= ui.historyCount && entered.add(msg.key)
+                    EnterAnimation(animate, Modifier.animateItem()) {
+                        MessageRow(msg, expanded = msg.key in expandedKeys) {
+                            expandedKeys = if (msg.key in expandedKeys) expandedKeys - msg.key else expandedKeys + msg.key
+                        }
+                    }
                 }
-            }
+                if (ui.streaming && ui.historyLoaded) {
+                    item(key = "working") {
+                        WorkingIndicator(workingLabel(ui), Modifier.animateItem())
+                    }
+                }
             }
             if (!nearBottom && ui.messages.isNotEmpty()) {
                 FloatingActionButton(
-                    onClick = { scrollScope.launch { listState.animateScrollToItem(ui.messages.lastIndex) } },
+                    onClick = {
+                        scrollScope.launch {
+                            val count = listState.layoutInfo.totalItemsCount
+                            if (count > 0) listState.animateScrollToItem(count - 1)
+                        }
+                    },
                     // Keep it clear of Android's Back gesture area in immersive mode.
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).size(44.dp),
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Icon(Icons.Filled.ArrowDownward, contentDescription = "Scroll to newest message")
                 }
@@ -335,41 +367,102 @@ fun PiChatScreen(
             recordStartMs = recordStartMs,
         )
     }
+
+    if (showTerminal) TerminalSheet(ui.terminalText) { showTerminal = false }
 }
 
+/** "● Live · model · 2 devices" under the chat title. */
 @Composable
-private fun LiveStatusBar(ui: PiBridgeModel.UiState) {
-    val connected = ui.conn is PiBridgeModel.Conn.Up
-    val active = ui.streaming || ui.activeTool != null
-    val label = when {
-        !connected -> "Offline"
-        ui.terminalOwned -> "Konsole live"
-        ui.activeTool != null -> "Working · ${ui.activeTool}"
-        active -> "Working"
-        else -> "Live · ready"
+private fun ConnectionLine(ui: PiBridgeModel.UiState) {
+    val (dot, label) = when (ui.conn) {
+        is PiBridgeModel.Conn.Up -> Color(0xFF48C78E) to if (ui.terminalOwned) "Konsole" else "Live"
+        PiBridgeModel.Conn.Connecting -> MaterialTheme.colorScheme.tertiary to "Connecting…"
+        else -> MaterialTheme.colorScheme.error to "Offline${ui.status.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}"
     }
-    Surface(
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                Modifier.size(8.dp).clip(CircleShape).background(
-                    when {
-                        !connected -> MaterialTheme.colorScheme.error
-                        active -> MaterialTheme.colorScheme.primary
-                        else -> Color(0xFF48C78E)
-                    },
-                ),
-            )
-            if (active) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp)
-            Text(label, style = MaterialTheme.typography.labelLarge)
-            if (connected && !active) Text("Updates connected", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+        val parts = buildList {
+            add(label)
+            ui.model?.let { add(it) }
+            if (ui.clients > 1) add("${ui.clients} devices")
         }
+        Text(
+            parts.joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun workingLabel(ui: PiBridgeModel.UiState): String = when {
+    ui.terminalOwned -> ui.activity.ifBlank { "Working…" }
+    ui.activeTool != null -> "Running ${ui.activeTool}…"
+    else -> "Working…"
+}
+
+/** New rows fade and rise into place; rows from the opening history appear as they are. */
+@Composable
+private fun EnterAnimation(animate: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val progress = remember { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (progress.value < 1f) progress.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+    }
+    Box(
+        modifier.graphicsLayer {
+            alpha = progress.value
+            translationY = (1f - progress.value) * 24.dp.toPx()
+        },
+    ) { content() }
+}
+
+/** Three pulsing dots and a shimmering label, like a chat app's "typing" state. */
+@Composable
+fun WorkingIndicator(label: String, modifier: Modifier = Modifier) {
+    val t = rememberInfiniteTransition(label = "working")
+    val dotColor = MaterialTheme.colorScheme.primary
+    Row(modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(3) { i ->
+            val a by t.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(520, easing = FastOutSlowInEasing),
+                    RepeatMode.Reverse,
+                    StartOffset(i * 170),
+                ),
+                label = "dot$i",
+            )
+            Box(
+                Modifier.padding(end = 5.dp).size(7.dp)
+                    .graphicsLayer {
+                        alpha = a
+                        scaleX = 0.7f + 0.3f * a
+                        scaleY = 0.7f + 0.3f * a
+                    }
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+        val shift by t.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
+            label = "shimmer",
+        )
+        val base = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        val shine = MaterialTheme.colorScheme.onSurface
+        val x = -300f + shift * 1200f
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                brush = Brush.linearGradient(listOf(base, shine, base), start = Offset(x, 0f), end = Offset(x + 300f, 0f)),
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 6.dp),
+        )
     }
 }
 
@@ -381,8 +474,8 @@ private fun LiveStatusBar(ui: PiBridgeModel.UiState) {
  * collapse runs of blank lines.
  */
 internal fun tidyTerminalText(text: String): String {
-    val divider = Regex("^[\\s\u2500\u2501\u2550\u254C\u2504_-]{12,}$")
-    val short = "\u2500".repeat(24)
+    val divider = Regex("^[\\s─━═╌┄_-]{12,}$")
+    val short = "─".repeat(24)
     val out = ArrayList<String>()
     for (raw in text.lines()) {
         val line = raw.trimEnd()
@@ -395,24 +488,33 @@ internal fun tidyTerminalText(text: String): String {
     return out.joinToString("\n")
 }
 
+/** The Konsole screen, secondary to the chat: opened from the top bar. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TerminalLivePanel(text: String) {
-    val shown = remember(text) { if (text.isBlank()) "Waiting for Pi terminal output\u2026" else tidyTerminalText(text) }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF111318),
-        modifier = Modifier.fillMaxWidth(),
+private fun TerminalSheet(text: String, onDismiss: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFF111318),
     ) {
-        Column(Modifier.padding(12.dp)) {
-            Text("Live from Mony \u00B7 Konsole", style = MaterialTheme.typography.labelLarge, color = Color(0xFF9BCBFF))
-            Text(
-                shown,
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFE1E5EC),
-                softWrap = false,
-                modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
-            )
+        val shown = remember(text) { if (text.isBlank()) "Waiting for Pi terminal output…" else tidyTerminalText(text) }
+        val vertical = rememberScrollState()
+        LaunchedEffect(vertical) {
+            snapshotFlow { vertical.maxValue }.collect { vertical.scrollTo(it) } // stay at the newest lines
+        }
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
+            Text("Konsole on Mony", style = MaterialTheme.typography.titleMedium, color = Color(0xFF9BCBFF))
+            Text("The live screen of the terminal this chat runs in", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9AA7B4))
+            Box(Modifier.padding(top = 10.dp).heightIn(max = 560.dp).verticalScroll(vertical)) {
+                Text(
+                    shown,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFE1E5EC),
+                    softWrap = false,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                )
+            }
         }
     }
 }
@@ -428,13 +530,17 @@ fun ComposerRow(
     onMicTap: () -> Unit,
     recordStartMs: Long,
 ) {
-    // While Pi is working the row used to hold mic + field + Queue + Steer + Stop.
-    // On a phone the buttons left the text field about 30 dp, so its label wrapped
-    // one letter per line. The turn controls now sit on their own row below it.
-    Column(Modifier.fillMaxWidth().padding(8.dp)) {
+    // A Konsole chat takes every message as input for the terminal; queue,
+    // steer and stop only exist for chats the bridge runs itself.
+    val turnControls = ui.streaming && !ui.terminalOwned
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             if (ui.recording) {
@@ -444,16 +550,16 @@ fun ComposerRow(
                         delay(250)
                     }
                 }
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .weight(1f)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .clickable(onClick = onMicTap)
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.pointerClick(onMicTap)) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red))
-                        Text("  ${secs.toLong()}s \u2014 tap to stop", style = MaterialTheme.typography.labelLarge)
-                    }
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red))
+                    Text("  ${secs.toLong()}s — tap to stop", style = MaterialTheme.typography.labelLarge)
                 }
             } else {
                 IconButton(onClick = onMicTap, enabled = !ui.transcribing) {
@@ -463,100 +569,140 @@ fun ComposerRow(
                         Icon(Icons.Filled.Mic, contentDescription = "Record voice")
                     }
                 }
+                TextField(
+                    value = input,
+                    onValueChange = onInput,
+                    placeholder = {
+                        Text(
+                            when {
+                                ui.terminalOwned -> "Message symbiote in Konsole…"
+                                ui.streaming -> "Add to this turn…"
+                                else -> "Message…"
+                            },
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                    minLines = 1,
+                    maxLines = 5,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                    ),
+                )
             }
-            OutlinedTextField(
-                value = input,
-                onValueChange = onInput,
-                label = { Text(if (ui.streaming) "Add to this turn\u2026" else "Message\u2026 (tap mic to dictate)") },
-                modifier = Modifier.weight(1f),
-                minLines = 1,
-                maxLines = 4,
-            )
-            if (!ui.streaming) {
-                Button(onClick = onSend, enabled = input.isNotBlank() && !ui.transcribing) {
-                    Icon(Icons.Filled.Send, contentDescription = null)
-                    Text(" Send")
-                }
+            if (turnControls && input.isNotBlank()) {
+                TextButton(onClick = onQueue, modifier = Modifier.padding(bottom = 4.dp)) { Text("Queue") }
             }
-        }
-        if (ui.streaming) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(onClick = onQueue, enabled = input.isNotBlank()) {
-                    Text("Queue")
+            if (turnControls && input.isBlank()) {
+                FilledIconButton(
+                    onClick = onStop,
+                    modifier = Modifier.padding(4.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface),
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = MaterialTheme.colorScheme.surface)
                 }
-                Button(onClick = onSend, enabled = input.isNotBlank()) {
-                    Icon(Icons.Filled.Send, contentDescription = null)
-                    Text(" Steer")
-                }
-                OutlinedButton(onClick = onStop) {
-                    Icon(Icons.Filled.Stop, contentDescription = "Stop")
+            } else {
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = input.isNotBlank() && !ui.transcribing,
+                    modifier = Modifier.padding(4.dp),
+                ) {
+                    Icon(Icons.Filled.ArrowUpward, contentDescription = if (turnControls) "Steer" else "Send")
                 }
             }
         }
     }
 }
 
-/** Makes a plain Box/Row tappable. */
-private fun Modifier.pointerClick(onClick: () -> Unit): Modifier =
-    this.then(Modifier.clickable(onClick = onClick))
-
 @Composable
 fun MessageRow(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
     when (msg.role) {
-        "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        "user" -> Row(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalArrangement = Arrangement.End) {
             Surface(
-                shape = RoundedCornerShape(16.dp, 4.dp, 16.dp, 16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.widthIn(max = 340.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
-                Text(msg.text, modifier = Modifier.padding(10.dp))
+                SelectionContainer {
+                    Text(msg.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                }
             }
         }
-        "assistant" -> Column(Modifier.fillMaxWidth()) {
+        "assistant" -> Column(
+            Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             if (msg.thinking.isNotBlank()) {
                 // During generation reasoning is live content, not a hidden
                 // debug panel. Completed reasoning stays collapsible.
                 ThinkingSection(text = msg.thinking, expanded = expanded || msg.streaming, onToggle = onToggle)
             }
             if (msg.text.isNotBlank() || msg.streaming) {
-                Text(msg.text + if (msg.streaming) " ▍" else "", style = MaterialTheme.typography.bodyLarge)
+                SelectionContainer {
+                    MarkdownText(msg.text + if (msg.streaming) " ▍" else "")
+                }
             }
         }
         "tool" -> ToolCard(msg, expanded, onToggle)
+        "note" -> Text(
+            msg.text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        )
     }
 }
 
 @Composable
 fun ToolCard(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)) {
-        Column(Modifier.padding(8.dp).fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.secondary)
+    val hasOutput = msg.toolOutput.isNotBlank()
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                .clickable(enabled = hasOutput, onClick = onToggle)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (msg.streaming) {
+                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp)
+                } else {
+                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.secondary)
+                }
                 Text(msg.toolName ?: "tool", style = MaterialTheme.typography.labelLarge)
-                if (msg.streaming) CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.dp)
                 Text(
-                    if (msg.streaming) "running…" else "done",
+                    msg.toolArgs.orEmpty(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-            }
-            msg.toolArgs?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-            }
-            if (msg.toolOutput.isNotBlank()) {
-                TextButton(onClick = onToggle) {
-                    Text(if (expanded) "hide output" else "view output")
+                if (hasOutput) {
+                    Icon(
+                        if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (expanded) "Hide output" else "Show output",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (expanded) Text(
+            }
+            if (expanded && hasOutput) {
+                Text(
                     tail(msg.toolOutput, 4000),
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
+                    softWrap = false,
+                    modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
                 )
             }
         }
@@ -565,13 +711,28 @@ fun ToolCard(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
 
 @Composable
 fun ThinkingSection(text: String, expanded: Boolean, onToggle: () -> Unit) {
-    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)) {
-        Column(Modifier.padding(8.dp).fillMaxWidth()) {
-            TextButton(onClick = onToggle) {
-                Text(if (expanded) "hide thinking" else "thinking… (tap to expand)", style = MaterialTheme.typography.labelMedium)
-            }
-            if (expanded) {
-                Text(tail(text, 4000), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggle).padding(vertical = 4.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Thinking", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (expanded) "Hide thinking" else "Show thinking",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Row(Modifier.height(IntrinsicSize.Min).padding(top = 4.dp)) {
+                Box(Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                Text(
+                    tail(text, 4000),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
             }
         }
     }
@@ -627,20 +788,20 @@ fun PiSessionListScreen(
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (s.streaming) {
-                                Box(Modifier.size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+                                Box(Modifier.size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
                                 Text("  ", style = MaterialTheme.typography.bodySmall)
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    s.name ?: s.file.substringBeforeLast('_'),
+                                    s.name?.takeIf { it.isNotBlank() } ?: chatLabel(s.file),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(
                                     "${relTime(s.mtime)} · ${sizeStr(s.size)}" +
-                                        if (s.live) " · live" else "" +
-                                        if (s.streaming) " · working" else "",
+                                        (if (s.live) " · live" else "") +
+                                        (if (s.streaming) " · working" else ""),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -690,9 +851,27 @@ fun DialogSheet(d: DialogReq, onAnswer: (value: String?, confirmed: Boolean?, ca
     }
 }
 
+/** The chat's name, else its first message, else when it started. Never a raw file name. */
 private fun sessionTitle(ui: PiBridgeModel.UiState): String {
-    val name = ui.sessions.firstOrNull { it.file == ui.currentKey }?.name
-    return name ?: (ui.currentKey?.substringBeforeLast('_') ?: "Pi")
+    ui.sessions.firstOrNull { it.file == ui.currentKey }?.name?.takeIf { it.isNotBlank() }?.let { return it }
+    val prefix = if (ui.terminalOwned) "Konsole · " else ""
+    val first = ui.messages.firstOrNull { it.role == "user" }?.text?.lineSequence()?.firstOrNull()?.trim()
+    return when {
+        !first.isNullOrBlank() -> prefix + first.take(60)
+        ui.currentKey == null || ui.currentKey == "new" -> "New chat"
+        else -> prefix + (startedLabel(ui.currentKey) ?: "Chat")
+    }
+}
+
+private fun chatLabel(file: String): String = startedLabel(file)?.let { "Chat · $it" } ?: file.substringBeforeLast('_')
+
+private val SESSION_START = Regex("^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})")
+
+/** "10.09. 17:46" from a Pi session file name (its UTC start time). */
+private fun startedLabel(file: String): String? {
+    val m = SESSION_START.find(file) ?: return null
+    val (_, mon, day, h, min) = m.destructured
+    return "$day.$mon. $h:$min UTC"
 }
 
 private fun relTime(mtimeMs: Long): String {

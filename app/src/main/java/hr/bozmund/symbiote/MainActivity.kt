@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -89,7 +91,17 @@ private val SymbioteDark = darkColorScheme(
 /** Pi is the entire app. Work/ADO remains a separate server concern, never a mobile tab. */
 @Composable
 fun Root(modifier: Modifier = Modifier, crashCount: Int = 0) {
+    val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
+    // A quiet update check at start: when signed in to GitHub and a newer
+    // build exists, the chat shows an "update available" banner.
+    LaunchedEffect(Unit) {
+        val auth = GitHubAuth(GitHubAuth.okHttpTransport(Updater.http))
+        if (!auth.configured) return@LaunchedEffect
+        runCatching {
+            auth.validAccessToken(SettingsStore.getInstance(context))?.let { Updater.check(context, it) }
+        }
+    }
     if (showSettings) {
         PiSettingsScreen(crashCount = crashCount, onBack = { showSettings = false })
     } else {
