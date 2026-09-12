@@ -52,8 +52,8 @@ class ChatBuilder {
     }
 
     /** Shows [text] at once as the user's message; the matching entry from Pi later takes its place. */
-    fun echo(text: String): ChatMsg {
-        val row = ChatMsg("echo:" + UUID.randomUUID(), "user", text)
+    fun echo(text: String, images: List<ChatImage> = emptyList()): ChatMsg {
+        val row = ChatMsg("echo:" + UUID.randomUUID(), "user", text, images = images)
         rows += row
         echoes += row.key
         return row
@@ -63,14 +63,19 @@ class ChatBuilder {
         if (m == null) return false
         when (m.optString("role")) {
             "user" -> {
-                val text = piContentText(m)
-                if (text.isBlank()) return false
-                val echo = echoes.indexOfFirst { key -> rows.firstOrNull { it.key == key }?.text == text }
+                // Konsole messages carry pictures as attachment lines; bridge
+                // chats carry them as image blocks.
+                val (text, uploads) = ImageAttach.splitAttachments(piContentText(m))
+                val images = piContentImages(m) + uploads.map { ChatImage(uploadId = it) }
+                if (text.isBlank() && images.isEmpty()) return false
+                val echo = echoes.indexOfFirst { key ->
+                    rows.firstOrNull { it.key == key }?.let { r -> r.text == text && r.images.size == images.size } == true
+                }
                 if (echo >= 0) {
                     echoes.removeAt(echo) // already on screen
                     return false
                 }
-                rows += ChatMsg("$base:u", "user", text)
+                rows += ChatMsg("$base:u", "user", text, images = images)
                 return true
             }
             "assistant" -> {
@@ -127,6 +132,17 @@ internal fun piContentText(m: JSONObject): String {
         if (b.optString("type") == "text") parts.append(b.optString("text", "")).append('\n')
     }
     return parts.toString().trim()
+}
+
+/** The image blocks of a pi message (pictures sent inline to a bridge chat). */
+internal fun piContentImages(m: JSONObject): List<ChatImage> {
+    val content = m.optJSONArray("content") ?: return emptyList()
+    return (0 until content.length()).mapNotNull { i ->
+        val b = content.optJSONObject(i) ?: return@mapNotNull null
+        if (b.optString("type") != "image") return@mapNotNull null
+        val data = b.optString("data")
+        if (data.isEmpty()) null else ChatImage(base64 = data, mimeType = b.optString("mimeType", "image/jpeg"))
+    }
 }
 
 /** One line of a tool call's arguments. */

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="apks" path="apks/" />
+    <!-- Photos taken with the camera app for a chat (deleted after use). -->
+    <cache-path name="camera" path="camera/" />
 </paths>

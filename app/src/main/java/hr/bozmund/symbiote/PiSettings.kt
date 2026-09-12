@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -110,7 +111,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            updateMsg = "Update check failed: ${e.message ?: "unknown error"}"
+            updateMsg = "Update check failed: ${friendlyError(e)}"
         } finally {
             updateBusy = false
         }
@@ -133,7 +134,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
                 throw e
             } catch (e: Exception) {
                 device = null
-                ghMessage = e.message ?: "Sign-in failed."
+                ghMessage = friendlyError(e)
             }
         }
     }
@@ -150,7 +151,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                updateMsg = "Update failed: ${e.message ?: "unknown error"}"
+                updateMsg = "Update failed: ${friendlyError(e)}"
             } finally {
                 updateBusy = false
             }
@@ -164,7 +165,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
         )
     }) { inner ->
         Column(
-            Modifier.padding(inner).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()).animateContentSize(),
+            Modifier.padding(inner).imePadding().padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()).animateContentSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // ---- Pi chat ----

@@ -64,6 +64,23 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
+import android.net.Uri
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.BrokenImage
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -215,6 +232,40 @@ fun PiChatScreen(
     // Rows that already played their entrance; the history a chat opens with never animates.
     val entered = remember(ui.currentKey) { HashSet<String>() }
     val update by Updater.available.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var attachments by remember(ui.currentKey) { mutableStateOf(listOf<Attachment>()) }
+    var viewing by remember { mutableStateOf<ChatImage?>(null) }
+
+    fun addPictures(uris: List<Uri>) {
+        val room = ImageAttach.MAX_ATTACHMENTS - attachments.size
+        if (room <= 0 || uris.isEmpty()) return
+        scrollScope.launch {
+            for (uri in uris.take(room)) {
+                runCatching { ImageAttach.prepare(context, uri) }
+                    .onSuccess { a -> attachments = attachments + a }
+                    .onFailure { model.note("Couldn't read that picture: ${it.message}") }
+            }
+        }
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ImageAttach.MAX_ATTACHMENTS)) { uris ->
+        addPictures(uris)
+    }
+    // The camera app writes into our cache through the FileProvider; the path
+    // survives our process being stopped while the camera is open.
+    var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = cameraPath?.let { File(it) }
+        cameraPath = null
+        if (f == null) return@rememberLauncherForActivityResult
+        if (ok) addPictures(listOf(Uri.fromFile(f))) else f.delete()
+    }
+    fun takePhoto() {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3_600_000) it.delete() }
+        val f = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        cameraPath = f.path
+        camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f))
+    }
 
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -258,7 +309,9 @@ fun PiChatScreen(
 
     // [modifier] carries the outer tab bar's content padding — the chat must
     // fit inside it (no nested Scaffold: its bars fought the outer insets).
-    Column(modifier.fillMaxSize()) {
+    // Edge-to-edge windows are not resized for the keyboard: pad for it here,
+    // or the keyboard covers the composer.
+    Column(modifier.fillMaxSize().imePadding()) {
         TopAppBar(
             windowInsets = WindowInsets(0, 0, 0, 0),
             title = {
@@ -328,7 +381,7 @@ fun PiChatScreen(
                 itemsIndexed(ui.messages, key = { _, m -> m.key }) { index, msg ->
                     val animate = index >= ui.historyCount && entered.add(msg.key)
                     EnterAnimation(animate, Modifier.animateItem()) {
-                        MessageRow(msg, expanded = msg.key in expandedKeys) {
+                        MessageRow(msg, expanded = msg.key in expandedKeys, loadImage = model::loadImage, onOpenImage = { viewing = it }) {
                             expandedKeys = if (msg.key in expandedKeys) expandedKeys - msg.key else expandedKeys + msg.key
                         }
                     }
@@ -359,16 +412,35 @@ fun PiChatScreen(
         ComposerRow(
             ui = ui,
             input = input,
+            attachments = attachments,
             onInput = { input = it },
-            onSend = { model.send(input, queue = false); input = "" },
-            onQueue = { model.send(input, queue = true); input = "" },
+            onSend = {
+                model.send(input, queue = false, attachments) { ok ->
+                    if (ok) {
+                        input = ""
+                        attachments = emptyList()
+                    }
+                }
+            },
+            onQueue = {
+                model.send(input, queue = true, attachments) { ok ->
+                    if (ok) {
+                        input = ""
+                        attachments = emptyList()
+                    }
+                }
+            },
             onStop = { model.stop() },
             onMicTap = { micTap() },
+            onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onTakePhoto = { takePhoto() },
+            onRemoveAttachment = { a -> attachments = attachments - a },
             recordStartMs = recordStartMs,
         )
     }
 
     if (showTerminal) TerminalSheet(ui.terminalText) { showTerminal = false }
+    viewing?.let { img -> ImageViewer(img, model::loadImage) { viewing = null } }
 }
 
 /** "● Live · model · 2 devices" under the chat title. */
@@ -523,21 +595,52 @@ private fun TerminalSheet(text: String, onDismiss: () -> Unit) {
 fun ComposerRow(
     ui: PiBridgeModel.UiState,
     input: String,
+    attachments: List<Attachment>,
     onInput: (String) -> Unit,
     onSend: () -> Unit,
     onQueue: () -> Unit,
     onStop: () -> Unit,
     onMicTap: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRemoveAttachment: (Attachment) -> Unit,
     recordStartMs: Long,
 ) {
     // A Konsole chat takes every message as input for the terminal; queue,
     // steer and stop only exist for chats the bridge runs itself.
     val turnControls = ui.streaming && !ui.terminalOwned
+    val hasContent = input.isNotBlank() || attachments.isNotEmpty()
+    var menu by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
+      Column(Modifier.fillMaxWidth().animateContentSize()) {
+        if (attachments.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (a in attachments) {
+                    Box {
+                        Image(
+                            a.preview,
+                            contentDescription = "Picture to send",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)),
+                        )
+                        Box(
+                            Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape)
+                                .background(Color(0xCC000000)).clickable { onRemoveAttachment(a) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Remove picture", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -562,6 +665,29 @@ fun ComposerRow(
                     Text("  ${secs.toLong()}s — tap to stop", style = MaterialTheme.typography.labelLarge)
                 }
             } else {
+                Box {
+                    IconButton(onClick = { menu = true }, enabled = attachments.size < ImageAttach.MAX_ATTACHMENTS && !ui.uploading) {
+                        Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = "Add a picture")
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Photos") },
+                            leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
+                            onClick = {
+                                menu = false
+                                onPickPhotos()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Camera") },
+                            leadingIcon = { Icon(Icons.Outlined.PhotoCamera, contentDescription = null) },
+                            onClick = {
+                                menu = false
+                                onTakePhoto()
+                            },
+                        )
+                    }
+                }
                 IconButton(onClick = onMicTap, enabled = !ui.transcribing) {
                     if (ui.transcribing) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -594,10 +720,10 @@ fun ComposerRow(
                     ),
                 )
             }
-            if (turnControls && input.isNotBlank()) {
+            if (turnControls && hasContent) {
                 TextButton(onClick = onQueue, modifier = Modifier.padding(bottom = 4.dp)) { Text("Queue") }
             }
-            if (turnControls && input.isBlank()) {
+            if (turnControls && !hasContent) {
                 FilledIconButton(
                     onClick = onStop,
                     modifier = Modifier.padding(4.dp),
@@ -608,26 +734,95 @@ fun ComposerRow(
             } else {
                 FilledIconButton(
                     onClick = onSend,
-                    enabled = input.isNotBlank() && !ui.transcribing,
+                    enabled = hasContent && !ui.transcribing && !ui.uploading,
                     modifier = Modifier.padding(4.dp),
                 ) {
-                    Icon(Icons.Filled.ArrowUpward, contentDescription = if (turnControls) "Steer" else "Send")
+                    if (ui.uploading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.ArrowUpward, contentDescription = if (turnControls) "Steer" else "Send")
+                    }
                 }
+            }
+        }
+      }
+    }
+}
+
+/** A picture in a chat bubble; tap to see it full screen. */
+@Composable
+private fun ChatImageThumb(
+    img: ChatImage,
+    loadImage: suspend (ChatImage, Int) -> ImageBitmap?,
+    onOpen: (ChatImage) -> Unit,
+) {
+    var done by remember(img) { mutableStateOf(false) }
+    val bitmap by produceState<ImageBitmap?>(null, img) {
+        value = loadImage(img, 480)
+        done = true
+    }
+    Box(
+        Modifier.size(width = 168.dp, height = 126.dp).clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant).clickable { onOpen(img) },
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = bitmap
+        when {
+            b != null -> Image(b, contentDescription = "Picture", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            done -> Icon(Icons.Outlined.BrokenImage, contentDescription = "Picture not available", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun ImageViewer(img: ChatImage, loadImage: suspend (ChatImage, Int) -> ImageBitmap?, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val bitmap by produceState<ImageBitmap?>(null, img) { value = loadImage(img, 2048) }
+        Box(
+            Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            val b = bitmap
+            if (b != null) {
+                Image(b, contentDescription = "Picture", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            } else {
+                CircularProgressIndicator()
             }
         }
     }
 }
 
 @Composable
-fun MessageRow(msg: ChatMsg, expanded: Boolean, onToggle: () -> Unit) {
+fun MessageRow(
+    msg: ChatMsg,
+    expanded: Boolean,
+    loadImage: suspend (ChatImage, Int) -> ImageBitmap? = { _, _ -> null },
+    onOpenImage: (ChatImage) -> Unit = {},
+    onToggle: () -> Unit,
+) {
     when (msg.role) {
-        "user" -> Row(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalArrangement = Arrangement.End) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                SelectionContainer {
-                    Text(msg.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+        "user" -> Column(
+            Modifier.fillMaxWidth().padding(start = 48.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (msg.images.isNotEmpty()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                ) {
+                    for (img in msg.images) ChatImageThumb(img, loadImage, onOpenImage)
+                }
+            }
+            if (msg.text.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    SelectionContainer {
+                        Text(msg.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                    }
                 }
             }
         }

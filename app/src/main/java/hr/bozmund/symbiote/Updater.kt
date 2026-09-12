@@ -129,9 +129,14 @@ object Updater {
     /** Consecutive bad starts (previous run crashed). 0 when healthy. */
     fun noteStart(context: Context): Int {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val crashed = p.getBoolean("alive", false)
-        val crashes = p.getInt("crash_count", 0) + if (crashed) 1 else 0
-        p.edit().putInt("crash_count", crashes).putBoolean("alive", true).apply()
+        val version = installedVersionCode(context)
+        val crashes = UpdateCheck.nextCrashCount(
+            previous = p.getInt("crash_count", 0),
+            wasAlive = p.getBoolean("alive", false),
+            aliveVersion = p.getLong("alive_version", -1),
+            current = version,
+        )
+        p.edit().putInt("crash_count", crashes).putBoolean("alive", true).putLong("alive_version", version).apply()
         Handler(Looper.getMainLooper()).postDelayed({
             p.edit().putBoolean("alive", false).apply()
         }, ALIVE_DELAY_MS)
@@ -160,6 +165,17 @@ object UpdateCheck {
 
     private val NOTES_CODE = Regex("(?m)^\\s*versionCode:\\s*(\\d+)\\s*$")
     private val NOTES_NAME = Regex("(?m)^\\s*versionName:\\s*(\\S+)\\s*$")
+
+    /**
+     * Crash count after a start. A run that ended within the first seconds
+     * counts as a crash, unless the app was updated in between (installing an
+     * update ends the old run too); a clean previous run resets the count.
+     */
+    fun nextCrashCount(previous: Int, wasAlive: Boolean, aliveVersion: Long, current: Long): Int = when {
+        aliveVersion != current -> 0
+        wasAlive -> previous + 1
+        else -> 0
+    }
 
     fun versionCodeFromNotes(body: String?): Long? =
         body?.let { NOTES_CODE.find(it)?.groupValues?.get(1)?.toLongOrNull() }

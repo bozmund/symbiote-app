@@ -77,6 +77,14 @@ data class ChatMsg(
     var toolArgs: String? = null,
     var toolOutput: String = "",
     var streaming: Boolean = false,
+    val images: List<ChatImage> = emptyList(),
+)
+
+/** A picture in a chat row: inline base64 (bridge chats) or a stored upload on mony (Konsole chats). */
+data class ChatImage(
+    val base64: String? = null,
+    val uploadId: String? = null,
+    val mimeType: String = "image/jpeg",
 )
 
 /** An extension dialog (select/confirm/input) waiting for an answer. */
@@ -138,6 +146,8 @@ class PiBridgeModel(
         val historyCount: Int = 0,
         /** One line about what Pi is doing, for the working indicator. */
         val activity: String = "",
+        /** Pictures for a Konsole chat are being stored on mony. */
+        val uploading: Boolean = false,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -288,14 +298,9 @@ class PiBridgeModel(
                 val first = pendingFirstSend
                 if (first != null && msg.optStringOrNull("sessionId") != null) {
                     pendingFirstSend = null
-                    val (t, q) = first
-                    ws?.send(
-                        JSONObject()
-                            .put("v", 1)
-                            .put("op", "rpc")
-                            .put("cmd", JSONObject().put("type", if (q) "follow_up" else "prompt").put("message", t))
-                            .toString(),
-                    )
+                    val cmd = JSONObject().put("type", if (first.queue) "follow_up" else "prompt").put("message", first.text)
+                    first.images?.let { cmd.put("images", it) }
+                    ws?.send(JSONObject().put("v", 1).put("op", "rpc").put("cmd", cmd).toString())
                 }
             }
             "history" -> {
@@ -381,7 +386,7 @@ class PiBridgeModel(
                     "user" -> {
                         val text = contentText(m)
                         if (!consumeEcho(text)) {
-                            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text)) }
+                            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text, images = piContentImages(m))) }
                         }
                     }
                     "assistant" -> _state.update {
@@ -405,7 +410,7 @@ class PiBridgeModel(
                     "user" -> {
                         val text = contentText(m)
                         if (!consumeEcho(text)) {
-                            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text)) }
+                            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text, images = piContentImages(m))) }
                         }
                     }
                     "assistant" -> {
@@ -584,31 +589,61 @@ class PiBridgeModel(
      * If no session is open yet (fresh "new chat"), one is opened first and
      * the prompt goes out as soon as the bridge confirms the session.
      */
-    @Volatile
-    private var pendingFirstSend: Pair<String, Boolean>? = null
+    private class PendingSend(val text: String, val queue: Boolean, val images: org.json.JSONArray?)
 
-    fun send(text: String, queue: Boolean) {
-        val t = text.trim()
-        if (t.isEmpty()) return
+    @Volatile
+    private var pendingFirstSend: PendingSend? = null
+
+    /**
+     * [onSent] reports whether the message went out; for a Konsole chat with
+     * pictures that is after the upload, so the composer keeps text and
+     * pictures when the upload fails.
+     */
+    fun send(text: String, queue: Boolean, attachments: List<Attachment> = emptyList(), onSent: (Boolean) -> Unit = {}) {
+        val typed = text.trim()
+        if (typed.isEmpty() && attachments.isEmpty()) return
+        val t = typed.ifEmpty { ImageAttach.defaultMessage(attachments.size) }
         val st = state.value
         if (st.terminalOwned) {
-            // Shown at once; Pi's own record of it replaces the echo when it lands.
-            val msgs = synchronized(this) {
-                builder.echo(t)
-                builder.messages
+            if (attachments.isEmpty()) {
+                sendToKonsole(t, emptyList())
+                onSent(true)
+                return
             }
-            _state.update { it.copy(messages = msgs, status = "sent to Konsole") }
-            ws?.send(JSONObject().put("v", 1).put("op", "terminal_input").put("text", t).put("send", true).toString())
+            // Konsole takes only typed text: store the pictures on mony first,
+            // then tell symbiote where they are.
+            _state.update { it.copy(uploading = true, status = "Uploading ${attachments.size} picture(s)…") }
+            scope.launch {
+                val stored = try {
+                    withContext(Dispatchers.IO) { attachments.map { uploadImage(it.jpeg) } }
+                } catch (e: Exception) {
+                    _state.update { it.copy(uploading = false, error = "Picture upload failed: ${friendlyError(e, "mony")}") }
+                    onSent(false)
+                    return@launch
+                }
+                _state.update { it.copy(uploading = false) }
+                sendToKonsole(t, stored)
+                onSent(true)
+            }
             return
         }
+        val images = if (attachments.isEmpty()) {
+            null
+        } else {
+            org.json.JSONArray().apply {
+                for (a in attachments) put(JSONObject().put("type", "image").put("data", a.base64).put("mimeType", "image/jpeg"))
+            }
+        }
+        val shown = attachments.map { ChatImage(base64 = it.base64) }
         if (st.currentSessionId == null && !st.streaming) {
             openSession("new")
-            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t)) }
+            _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t, images = shown)) }
             synchronized(pendingEchoes) {
                 pendingEchoes.addLast(t)
                 while (pendingEchoes.size > 10) pendingEchoes.removeAt(0)
             }
-            pendingFirstSend = t to queue
+            pendingFirstSend = PendingSend(t, queue, images)
+            onSent(true)
             return
         }
         val type = when {
@@ -616,18 +651,75 @@ class PiBridgeModel(
             st.streaming -> "steer"
             else -> "prompt"
         }
-        _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t)) }
+        _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", t, images = shown)) }
         synchronized(pendingEchoes) {
             pendingEchoes.addLast(t)
             while (pendingEchoes.size > 10) pendingEchoes.removeAt(0)
         }
-        ws?.send(
-            JSONObject()
-                .put("v", 1)
-                .put("op", "rpc")
-                .put("cmd", JSONObject().put("type", type).put("message", t))
-                .toString(),
-        )
+        val cmd = JSONObject().put("type", type).put("message", t)
+        if (images != null) cmd.put("images", images)
+        ws?.send(JSONObject().put("v", 1).put("op", "rpc").put("cmd", cmd).toString())
+        onSent(true)
+    }
+
+    /** A picture stored on mony: its file name (the id) and absolute path. */
+    private class StoredImage(val id: String, val path: String)
+
+    private fun uploadImage(jpeg: ByteArray): StoredImage {
+        val req = Request.Builder()
+            .url(piBase.trimEnd('/') + "/images")
+            .header("Authorization", "Bearer $piToken")
+            .post(jpeg.toRequestBody("image/jpeg".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val reason = runCatching { JSONObject(body).optString("error") }.getOrNull()?.ifBlank { null }
+                throw java.io.IOException(reason ?: "HTTP ${resp.code}")
+            }
+            val o = JSONObject(body)
+            return StoredImage(o.getString("id"), o.getString("path"))
+        }
+    }
+
+    private fun sendToKonsole(text: String, stored: List<StoredImage>) {
+        val full = buildString {
+            append(text)
+            for (s in stored) append('\n').append(ImageAttach.attachmentLine(s.path))
+        }
+        // Shown at once; Pi's own record of it replaces the echo when it lands.
+        val msgs = synchronized(this) {
+            builder.echo(text, stored.map { ChatImage(uploadId = it.id) })
+            builder.messages
+        }
+        _state.update { it.copy(messages = msgs, status = "sent to Konsole") }
+        ws?.send(JSONObject().put("v", 1).put("op", "terminal_input").put("text", full).put("send", true).toString())
+    }
+
+    private val imageCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(32)
+
+    /** A chat picture for display (about [max] px), from the message itself or from mony. */
+    suspend fun loadImage(img: ChatImage, max: Int): androidx.compose.ui.graphics.ImageBitmap? {
+        val key = (img.uploadId ?: "b64:${img.base64?.length}:${img.base64?.hashCode()}") + "@$max"
+        imageCache.get(key)?.let { return it }
+        val bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = when {
+                    img.base64 != null -> android.util.Base64.decode(img.base64, android.util.Base64.DEFAULT)
+                    img.uploadId != null -> {
+                        val req = Request.Builder()
+                            .url(piBase.trimEnd('/') + "/images/" + img.uploadId)
+                            .header("Authorization", "Bearer $piToken")
+                            .build()
+                        http.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+                    }
+                    else -> null
+                }
+                bytes?.let { ImageAttach.decode(it, max) }
+            }.getOrNull()
+        } ?: return null
+        imageCache.put(key, bitmap)
+        return bitmap
     }
 
     /** One-line status note (e.g. permission denied). */
