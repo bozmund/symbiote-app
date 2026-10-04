@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,19 +69,21 @@ data class PiSession(
 }
 
 /** One row in the chat list (flattened from pi's message entries / events). */
+@Immutable
 data class ChatMsg(
     val key: String,
     val role: String, // "user" | "assistant" | "tool"
-    var text: String,
-    var thinking: String = "",
-    var toolName: String? = null,
-    var toolArgs: String? = null,
-    var toolOutput: String = "",
-    var streaming: Boolean = false,
+    val text: String,
+    val thinking: String = "",
+    val toolName: String? = null,
+    val toolArgs: String? = null,
+    val toolOutput: String = "",
+    val streaming: Boolean = false,
     val images: List<ChatImage> = emptyList(),
 )
 
 /** A picture in a chat row: inline base64 (bridge chats) or a stored upload on mony (Konsole chats). */
+@Immutable
 data class ChatImage(
     val base64: String? = null,
     val uploadId: String? = null,
@@ -139,7 +142,6 @@ class PiBridgeModel(
         val status: String = "",
         /** Ephemeral screen mirror for a Pi session owned by Konsole/tmux. */
         val terminalOwned: Boolean = false,
-        val terminalText: String = "",
         /** The chat's history has arrived (until then, no "No messages yet"). */
         val historyLoaded: Boolean = false,
         /** Rows that came with the history; rows after these animate in. */
@@ -154,6 +156,10 @@ class PiBridgeModel(
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    /** The Konsole screen mirror; only the "Show the Konsole screen" sheet reads it. */
+    private val _terminalText = MutableStateFlow("")
+    val terminalText: StateFlow<String> = _terminalText.asStateFlow()
+
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -166,6 +172,8 @@ class PiBridgeModel(
     private val connected = AtomicBoolean(false)
     /** Locally-echoed user prompts; dropped when the real event arrives. */
     private val pendingEchoes = java.util.Collections.synchronizedList(arrayListOf<String>())
+    /** message_start and message_end of a user message must add one row, not two. */
+    private val userDedup = UserMessageDedup { consumeEcho(it) }
     /** toolCallId → index in messages (to attach toolResult output). */
     private val toolIndex = HashMap<String, Int>()
     /** History + streamed entries → rows (guarded by itself: socket thread and UI thread). */
@@ -334,11 +342,11 @@ class PiBridgeModel(
             }
             "terminal_snapshot" -> {
                 val key = msg.optStringOrNull("session")
+                if (key == null || key == state.value.currentKey) _terminalText.value = msg.optString("text")
                 _state.update {
                     if (key != null && key != it.currentKey) it
                     else it.copy(
                         terminalOwned = true,
-                        terminalText = msg.optString("text"),
                         // Older bridges send no "busy": assume working, as before.
                         streaming = msg.optBoolean("busy", true),
                         activity = msg.optString("activity"),
@@ -385,7 +393,9 @@ class PiBridgeModel(
                 when (m.optString("role")) {
                     "user" -> {
                         val text = contentText(m)
-                        if (!consumeEcho(text)) {
+                        // Whoever sent it, the question is answered: close a dialog that is still open.
+                        _state.update { it.copy(pendingDialog = null) }
+                        if (userDedup.shouldAddAtStart(text)) {
                             _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text, images = piContentImages(m))) }
                         }
                     }
@@ -409,7 +419,7 @@ class PiBridgeModel(
                 when (m.optString("role")) {
                     "user" -> {
                         val text = contentText(m)
-                        if (!consumeEcho(text)) {
+                        if (userDedup.shouldAddAtEnd(text)) {
                             _state.update { it.copy(messages = it.messages + ChatMsg(uuid(), "user", text, images = piContentImages(m))) }
                         }
                     }
@@ -556,6 +566,7 @@ class PiBridgeModel(
     /** Open (or create) a session. [key] is "new" or a session file name / id. */
     fun openSession(key: String) {
         pendingFirstSend = null
+        _terminalText.value = ""
         synchronized(pendingEchoes) { pendingEchoes.clear() }
         synchronized(this) {
             builder = ChatBuilder()
@@ -575,7 +586,6 @@ class PiBridgeModel(
                 currentKey = if (key == "new") null else key,
                 currentSessionId = null,
                 terminalOwned = false,
-                terminalText = "",
                 status = "opening…",
             )
         }
@@ -604,6 +614,7 @@ class PiBridgeModel(
         if (typed.isEmpty() && attachments.isEmpty()) return
         val t = typed.ifEmpty { ImageAttach.defaultMessage(attachments.size) }
         val st = state.value
+        if (st.pendingDialog != null) _state.update { it.copy(pendingDialog = null) }
         if (st.terminalOwned) {
             if (attachments.isEmpty()) {
                 sendToKonsole(t, emptyList())

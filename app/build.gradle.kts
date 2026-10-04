@@ -19,8 +19,8 @@ android {
         applicationId = "hr.bozmund.symbiote"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.9.3"
+        versionCode = 13
+        versionName = "0.9.4"
         // Required for the androidTest smoke test: without it AGP defaults to
         // the legacy android.test.InstrumentationTestRunner, which does a slow
         // full-DexFile APK scan at startup (ANR on emulators) and cannot run

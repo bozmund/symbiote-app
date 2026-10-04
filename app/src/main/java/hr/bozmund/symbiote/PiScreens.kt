@@ -113,6 +113,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,6 +124,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -275,10 +278,19 @@ fun PiChatScreen(
             nearBottom = total == 0 || lastIndex >= total - 3
         }
     }
-    // Follow new content only when the reader is already near the bottom.
-    LaunchedEffect(ui.messages, ui.streaming) {
+    // Follow new content only when the reader is already near the bottom. This used to call
+    // animateScrollToItem(last) on every streamed letter, which puts the START of the last row at
+    // the top of the screen: a tall streaming reply made the whole chat jump back and forth.
+    // Now the end of the list is followed in place, without animation.
+    val tailSize = ui.messages.lastOrNull()?.let { it.text.length + it.thinking.length + it.toolOutput.length } ?: 0
+    LaunchedEffect(ui.messages.size, tailSize, ui.streaming) {
         val count = listState.layoutInfo.totalItemsCount
-        if (count > 0 && nearBottom) listState.animateScrollToItem(count - 1)
+        if (count == 0 || !nearBottom) return@LaunchedEffect
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        // Far from the end (a chat that was just opened): jump close, then settle on the end.
+        if (count - 1 - lastVisible > 2) listState.scrollToItem(count - 1)
+        withFrameNanos { } // let the new content be measured first
+        listState.scrollBy(1_000_000f) // clamped at the end of the list
     }
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -381,7 +393,15 @@ fun PiChatScreen(
                 itemsIndexed(ui.messages, key = { _, m -> m.key }) { index, msg ->
                     val animate = index >= ui.historyCount && entered.add(msg.key)
                     EnterAnimation(animate, Modifier.animateItem()) {
-                        MessageRow(msg, expanded = msg.key in expandedKeys, loadImage = model::loadImage, onOpenImage = { viewing = it }) {
+                        MessageRow(
+                            msg,
+                            expanded = msg.key in expandedKeys,
+                            loadImage = model::loadImage,
+                            onOpenImage = { viewing = it },
+                            // The question of the last reply is open until someone answers it.
+                            choiceActive = index == ui.messages.lastIndex && !ui.streaming && ui.historyLoaded,
+                            onChoose = { option -> model.send(UserChoice.answer(option), queue = false) },
+                        ) {
                             expandedKeys = if (msg.key in expandedKeys) expandedKeys - msg.key else expandedKeys + msg.key
                         }
                     }
@@ -439,7 +459,10 @@ fun PiChatScreen(
         )
     }
 
-    if (showTerminal) TerminalSheet(ui.terminalText) { showTerminal = false }
+    if (showTerminal) {
+        val terminalText by model.terminalText.collectAsStateWithLifecycle()
+        TerminalSheet(terminalText) { showTerminal = false }
+    }
     viewing?.let { img -> ImageViewer(img, model::loadImage) { viewing = null } }
 }
 
@@ -799,6 +822,8 @@ fun MessageRow(
     expanded: Boolean,
     loadImage: suspend (ChatImage, Int) -> ImageBitmap? = { _, _ -> null },
     onOpenImage: (ChatImage) -> Unit = {},
+    choiceActive: Boolean = false,
+    onChoose: (String) -> Unit = {},
     onToggle: () -> Unit,
 ) {
     when (msg.role) {
@@ -835,9 +860,15 @@ fun MessageRow(
                 // debug panel. Completed reasoning stays collapsible.
                 ThinkingSection(text = msg.thinking, expanded = expanded || msg.streaming, onToggle = onToggle)
             }
-            if (msg.text.isNotBlank() || msg.streaming) {
+            val choice = remember(msg.text, msg.streaming) { if (msg.streaming) null else UserChoice.parse(msg.text) }
+            val shown = if (msg.streaming) UserChoice.hideUnfinished(msg.text) else msg.text
+            if (choice != null) {
+                if (choice.before.isNotBlank()) SelectionContainer { MarkdownText(choice.before) }
+                ChoiceCard(choice, choiceActive, onChoose)
+                if (choice.after.isNotBlank()) SelectionContainer { MarkdownText(choice.after) }
+            } else if (shown.isNotBlank() || msg.streaming) {
                 SelectionContainer {
-                    MarkdownText(msg.text + if (msg.streaming) " ▍" else "")
+                    MarkdownText(shown + if (msg.streaming) " ▍" else "")
                 }
             }
         }
@@ -849,6 +880,33 @@ fun MessageRow(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         )
+    }
+}
+
+/** The question of a [USER_CHOICE] block: tappable options while it is open, a plain list afterwards. */
+@Composable
+private fun ChoiceCard(choice: UserChoice, active: Boolean, onChoose: (String) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(choice.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            choice.options.forEachIndexed { i, option ->
+                if (active) {
+                    OutlinedButton(onClick = { onChoose(option) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${i + 1}. $option", textAlign = TextAlign.Start, modifier = Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Text(
+                        "${i + 1}. $option",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 
