@@ -19,8 +19,8 @@ android {
         applicationId = "hr.bozmund.symbiote"
         minSdk = 28
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.9.5"
+        versionCode = 15
+        versionName = "0.9.6"
         // Required for the androidTest smoke test: without it AGP defaults to
         // the legacy android.test.InstrumentationTestRunner, which does a slow
         // full-DexFile APK scan at startup (ANR on emulators) and cannot run
@@ -32,9 +32,9 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // CI signs with the keystore from repo secrets, or with the
-            // committed fallback key (see .github/workflows): AGP refuses
-            // unsigned release builds.
+            // Signed with the private keystore (CI: repo secrets; locally:
+            // ~/.local/share/symbiote-app/release.env). AGP refuses unsigned
+            // release builds.
             val ksFile = System.getenv("ANDROID_KEYSTORE")
             if (ksFile != null) {
                 // Only the "debug" config exists by default — create "release".

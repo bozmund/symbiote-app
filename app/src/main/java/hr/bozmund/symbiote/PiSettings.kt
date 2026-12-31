@@ -64,13 +64,6 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
     var token by remember { mutableStateOf(settings.piTokenFlow.value) }
     var result by remember { mutableStateOf("") }
 
-    val auth = remember { GitHubAuth(GitHubAuth.okHttpTransport(Updater.http)) }
-    val signedIn by settings.githubSignedInFlow.collectAsStateWithLifecycle()
-    val login by settings.githubLoginFlow.collectAsStateWithLifecycle()
-    var device by remember { mutableStateOf<GitHubAuth.DeviceCode?>(null) }
-    var signInJob by remember { mutableStateOf<Job?>(null) }
-    var ghMessage by remember { mutableStateOf("") }
-
     val installedName = remember { Updater.installedVersionName(context) }
     val installedCode = remember { Updater.installedVersionCode(context) }
     val available by Updater.available.collectAsStateWithLifecycle()
@@ -100,10 +93,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
         updateBusy = true
         updateMsg = "Checking GitHub…"
         try {
-            val gh = auth.validAccessToken(settings)
-            updateMsg = if (gh == null) {
-                "Sign in with GitHub to check for updates."
-            } else if (Updater.check(context, gh) == null) {
+            updateMsg = if (Updater.check(context) == null) {
                 "You're on the newest version ($installedName)."
             } else {
                 ""
@@ -117,35 +107,12 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
         }
     }
 
-    fun signIn() {
-        signInJob = scope.launch {
-            ghMessage = ""
-            try {
-                val code = auth.start()
-                device = code
-                clipboard.setText(AnnotatedString(code.userCode))
-                val tokens = auth.awaitApproval(code)
-                settings.saveGitHub(tokens)
-                device = null
-                settings.setGitHubLogin(runCatching { GitHubAuth.fetchLogin(Updater.http, tokens.access) }.getOrDefault(""))
-                checkForUpdates()
-            } catch (e: CancellationException) {
-                device = null
-                throw e
-            } catch (e: Exception) {
-                device = null
-                ghMessage = friendlyError(e)
-            }
-        }
-    }
-
     fun install(release: UpdateCheck.Release) {
         scope.launch {
             updateBusy = true
             try {
-                val gh = auth.validAccessToken(settings) ?: throw IllegalStateException("Sign in with GitHub first.")
                 updateMsg = "Downloading ${release.versionName}…"
-                val apk = Updater.download(context, gh, release) { p -> updateMsg = "Downloading ${release.versionName}… $p%" }
+                val apk = Updater.download(context, release) { p -> updateMsg = "Downloading ${release.versionName}… $p%" }
                 Updater.install(context, apk)
                 updateMsg = "Opening the Android installer…"
             } catch (e: CancellationException) {
@@ -178,7 +145,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                "Use http://100.102.154.63:8096 while connected to Tailscale. Port 8095 is not chat.",
+                "Mony's Pi bridge, reachable only through your VPN. Port 8095 is not chat.",
                 style = MaterialTheme.typography.bodySmall,
             )
             Button(onClick = {
@@ -210,64 +177,6 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
 
-            // ---- GitHub ----
-            Text("GitHub", style = MaterialTheme.typography.titleMedium)
-            val code = device
-            when {
-                !auth.configured -> Text(
-                    "GitHub sign-in is not set up in this build yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                code != null -> Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Enter this code on GitHub", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            code.userCode,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 32.sp,
-                            letterSpacing = 3.sp,
-                        )
-                        Text("It is copied to the clipboard.", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.verificationUri)))
-                            }) { Text("Open GitHub") }
-                            TextButton(onClick = {
-                                signInJob?.cancel()
-                                device = null
-                            }) { Text("Cancel") }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Text("Waiting for you to approve it on GitHub…", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-                signedIn -> {
-                    Text(if (login.isNotBlank()) "Signed in as $login" else "Signed in to GitHub")
-                    OutlinedButton(onClick = {
-                        settings.clearGitHub()
-                        Updater.available.value = null
-                        updateMsg = ""
-                    }) { Text("Sign out") }
-                }
-                else -> {
-                    Button(onClick = { signIn() }) { Text("Sign in with GitHub") }
-                    Text(
-                        "Used only to read this app's releases (read-only access to one repository).",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-            if (ghMessage.isNotBlank()) Text(ghMessage, color = MaterialTheme.colorScheme.error)
-
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-
             // ---- Updates ----
             Text("Updates", style = MaterialTheme.typography.titleMedium)
             Text("Installed: $installedName ($installedCode)", style = MaterialTheme.typography.bodyMedium)
@@ -276,7 +185,7 @@ fun PiSettingsScreen(crashCount: Int, onBack: () -> Unit) {
                 Text("Version ${update.versionName} (${update.versionCode}) is available.")
                 Button(enabled = !updateBusy, onClick = { install(update) }) { Text("Install ${update.versionName}") }
             } else {
-                Button(enabled = signedIn && !updateBusy, onClick = { scope.launch { checkForUpdates() } }) {
+                Button(enabled = !updateBusy, onClick = { scope.launch { checkForUpdates() } }) {
                     Text(if (updateBusy) "Checking…" else "Check for updates")
                 }
             }

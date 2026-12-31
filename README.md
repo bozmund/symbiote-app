@@ -45,24 +45,14 @@ build also publishes a **GitHub Release** (APK as an asset), so
 <https://github.com/bozmund/symbiote-app/releases/latest> is always the
 newest installable APK — no need to dig through Actions artifacts.
 
-The build is always signed: AGP refuses unsigned *release* builds, so the
-workflow falls back to a committed throwaway key in `keystores/` when the
-personal keystore secrets below are absent. That keeps updates working
-between builds; for a stable personal key, add these repo secrets instead:
-
-| Secret | Value |
-| --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | `base64 < release.jks` (one line) |
-| `ANDROID_KEYSTORE_PASSWORD` | keystore password |
-| `ANDROID_KEY_ALIAS` | key alias |
-| `ANDROID_KEY_PASSWORD` | key password |
-
-Generate a keystore once (any machine):
+The build is signed only with the private release key, kept in repo secrets
+(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`). Make it once on mony; it stays outside the repo in
+`~/.local/share/symbiote-app/` (back that folder up: a lost key means one
+uninstall/reinstall on the phone):
 
 ```sh
-keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 \
-  -validity 10000 -alias symbiote \
-  -dname "CN=Symbiote, OU=Personal, O=NOBB, L=Oslo, ST=Oslo, C=NO"
+nix shell nixpkgs#jdk17_headless nixpkgs#gh -c tools/make-release-key.sh
 ```
 
 After a successful run, download the `symbiote-app` artifact (it contains
@@ -90,12 +80,9 @@ up once, then build offline-of-CI in ~40 s:
 nix develop ~/android-dev-flake#android --command \
   bash -c 'tools/prepare-aapt2.sh "$PWD"'
 
-# A signed build identical to CI (fallback key, as CI does without secrets):
+# A signed build identical to CI (the same private key):
 nix develop ~/android-dev-flake#android --command bash -c '
-  export ANDROID_KEYSTORE="$PWD/keystores/fallback-release.jks"
-  export ANDROID_KEYSTORE_PASSWORD=symbiote-fallback
-  export ANDROID_KEY_ALIAS=symbiote-fallback
-  export ANDROID_KEY_PASSWORD=symbiote-fallback
+  set -a; . ~/.local/share/symbiote-app/release.env; set +a
   ~/gradle-8.9/bin/gradle :app:assembleRelease --no-daemon'
 # -> app/build/outputs/apk/release/app-release.apk (signed)
 ```

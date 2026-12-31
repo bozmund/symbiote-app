@@ -36,23 +36,15 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          # Signing: AGP refuses unsigned release builds, so the build must
-          # always have a key. Prefer the personal keystore from repo
-          # secrets; without it, use the committed throwaway key (private
-          # repo, personal app) so updates keep working between builds.
-          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            mkdir -p "$RUNNER_TEMP/keys"
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
-            export ANDROID_KEYSTORE="$RUNNER_TEMP/keys/release.jks"
-            : "${ANDROID_KEYSTORE_PASSWORD:?keystore password secret missing}"
-            : "${ANDROID_KEY_ALIAS:?key alias secret missing}"
-            : "${ANDROID_KEY_PASSWORD:?key password secret missing}"
-          else
-            export ANDROID_KEYSTORE="$GITHUB_WORKSPACE/keystores/fallback-release.jks"
-            export ANDROID_KEYSTORE_PASSWORD="symbiote-fallback"
-            export ANDROID_KEY_ALIAS="symbiote-fallback"
-            export ANDROID_KEY_PASSWORD="symbiote-fallback"
-          fi
+          # The repo is public: builds are signed only with the private key
+          # from repo secrets (tools/make-release-key.sh puts it there).
+          : "${ANDROID_KEYSTORE_B64:?ANDROID_KEYSTORE_BASE64 secret missing (run tools/make-release-key.sh)}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?keystore password secret missing}"
+          : "${ANDROID_KEY_ALIAS:?key alias secret missing}"
+          : "${ANDROID_KEY_PASSWORD:?key password secret missing}"
+          mkdir -p "$RUNNER_TEMP/keys"
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/keys/release.jks"
           # Unit tests gate the release: a failing test publishes nothing.
           gradle --no-daemon testReleaseUnitTest assembleRelease
 

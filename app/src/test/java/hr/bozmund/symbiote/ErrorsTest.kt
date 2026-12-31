@@ -15,6 +15,6 @@ class ErrorsTest {
 
     @Test
     fun otherErrorsKeepTheirMessage() {
-        assertEquals("Sign-in was cancelled on GitHub.", friendlyError(GitHubAuth.AuthException("Sign-in was cancelled on GitHub.")))
+        assertEquals("boom", friendlyError(IllegalStateException("boom")))
     }
 }

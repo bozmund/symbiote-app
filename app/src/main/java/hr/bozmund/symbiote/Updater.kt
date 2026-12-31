@@ -16,13 +16,12 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Self-update from the private repo's GitHub releases:
+ * Self-update from the public repo's GitHub releases (no sign-in):
  *  - CI starts every release's notes with `versionCode: N` (and
  *    `versionName: x.y.z`); releases without that line are ignored;
  *  - [UpdateCheck.pickUpdate] offers only a build strictly newer than the
  *    installed one, so the same or an older build is never offered;
- *  - [download] fetches the APK through the release-asset API with the
- *    GitHub sign-in token;
+ *  - [download] fetches the release's APK asset;
  *  - [install] checks the downloaded APK (package and versionCode) once more,
  *    then hands it to the system installer (one user confirmation).
  *
@@ -49,10 +48,9 @@ object Updater {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
 
     /** Releases that carry a versionCode, newest first as GitHub lists them. */
-    suspend fun releases(ghToken: String): List<UpdateCheck.Release> = withContext(Dispatchers.IO) {
+    suspend fun releases(): List<UpdateCheck.Release> = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("https://api.github.com/repos/$REPO/releases?per_page=30")
-            .header("Authorization", "Bearer $ghToken")
             .header("Accept", "application/vnd.github+json")
             .build()
         http.newCall(req).execute().use { resp ->
@@ -62,8 +60,8 @@ object Updater {
     }
 
     /** Checks GitHub and records the result in [available]. */
-    suspend fun check(context: Context, ghToken: String): UpdateCheck.Release? {
-        val update = UpdateCheck.pickUpdate(releases(ghToken), installedVersionCode(context))
+    suspend fun check(context: Context): UpdateCheck.Release? {
+        val update = UpdateCheck.pickUpdate(releases(), installedVersionCode(context))
         available.value = update
         return update
     }
@@ -71,18 +69,15 @@ object Updater {
     /** Download [release]'s APK to cacheDir/apks; onProgress(0..100). */
     suspend fun download(
         context: Context,
-        ghToken: String,
         release: UpdateCheck.Release,
         onProgress: (Int) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "apks").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() } // never keep an old build around
         val dest = File(dir, "symbiote-app-${release.versionCode}.apk")
-        // The asset API answers with a redirect to a signed download URL;
-        // OkHttp drops the Authorization header when it leaves api.github.com.
+        // The asset API redirects to the file's download URL.
         val req = Request.Builder()
             .url("https://api.github.com/repos/$REPO/releases/assets/${release.assetId}")
-            .header("Authorization", "Bearer $ghToken")
             .header("Accept", "application/octet-stream")
             .build()
         http.newCall(req).execute().use { resp ->
