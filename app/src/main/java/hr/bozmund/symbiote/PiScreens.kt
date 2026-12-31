@@ -148,6 +148,7 @@ fun PiTab(modifier: Modifier = Modifier, onSettings: () -> Unit) {
     val model = remember(piBase, piToken) { PiBridgeModel(context, piBase, piToken) }
     val ui by model.state.collectAsStateWithLifecycle()
     var showSessions by rememberSaveable { mutableStateOf(false) }
+    var showVoice by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(model) {
         // A notification target wins over the last chat; otherwise restore the
@@ -191,6 +192,12 @@ fun PiTab(modifier: Modifier = Modifier, onSettings: () -> Unit) {
     }
 
     when {
+        showVoice -> VoiceScreen(
+            base = piBase,
+            token = piToken,
+            onBack = { showVoice = false },
+            modifier = modifier,
+        )
         showSessions -> PiSessionListScreen(
             modifier = modifier,
             sessions = ui.sessions,
@@ -200,6 +207,7 @@ fun PiTab(modifier: Modifier = Modifier, onSettings: () -> Unit) {
             onBack = { showSessions = false },
             onOpen = { file -> model.openSession(file); showSessions = false },
             onNew = { model.openSession("new"); showSessions = false },
+            onTalk = { showVoice = true },
         )
         else -> PiChatScreen(model = model, ui = ui,
             onOpenSessions = { showSessions = true },
@@ -1001,6 +1009,7 @@ fun PiSessionListScreen(
     onBack: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
+    onTalk: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
@@ -1013,6 +1022,9 @@ fun PiSessionListScreen(
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 },
                 actions = {
+                    IconButton(onClick = onTalk) {
+                        Icon(Icons.Filled.Mic, contentDescription = "Talk to MiniCPM")
+                    }
                     Button(onClick = onNew) {
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Text(" New chat")
