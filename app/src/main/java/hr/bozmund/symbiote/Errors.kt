@@ -13,3 +13,18 @@ internal fun friendlyError(e: Throwable, host: String = "github.com"): String = 
     is SSLException -> "The secure connection to $host failed (${e.message ?: "TLS error"})."
     else -> e.message ?: "Unknown error."
 }
+
+/** Why the chat link to the Pi bridge could not open, in plain words. */
+internal fun connectFailure(e: Throwable, httpCode: Int?, base: String): String = when (httpCode) {
+    401, 403 -> "mony refused the token. Pair the phone again (Settings, Pair phone by QR)."
+    404 -> "$base is not the Pi bridge (no chat there). Check the URL in Settings."
+    null -> when (e) {
+        is UnknownHostException -> "Can't find ${hostOf(base)}. Is the VPN (Pangolin) connected?"
+        is SocketTimeoutException, is ConnectException -> "Can't reach mony at $base. Is the VPN (Pangolin) connected?"
+        else -> friendlyError(e, hostOf(base))
+    }
+    else -> "mony answered HTTP $httpCode at $base."
+}
+
+private fun hostOf(base: String): String =
+    base.substringAfter("://").substringBefore('/').substringBefore(':').ifBlank { base }

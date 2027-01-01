@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,7 +47,13 @@ class MainActivity : ComponentActivity() {
             override fun onActivityDestroyed(activity: android.app.Activity) = Unit
         })
         intent?.getStringExtra(EXTRA_SESSION)?.let { PendingOpen.store(this, it) }
-        setContent { MaterialTheme(colorScheme = SymbioteDark) { Root(Modifier.fillMaxSize(), crashCount) } }
+        // The Surface gives every screen the theme background and light text;
+        // without it, text with no explicit colour came out black on dark.
+        setContent {
+            MaterialTheme(colorScheme = SymbioteDark) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Root(Modifier.fillMaxSize(), crashCount) }
+            }
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

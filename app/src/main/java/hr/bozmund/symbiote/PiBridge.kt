@@ -195,7 +195,7 @@ class PiBridgeModel(
         connectJob = scope.launch {
             var backoff = 1000L
             while (isActive) {
-                _state.update { it.copy(conn = Conn.Connecting, error = null) }
+                _state.update { it.copy(conn = Conn.Connecting) }
                 val up = openLink()
                 if (up) {
                     backoff = 1000
@@ -237,7 +237,7 @@ class PiBridgeModel(
             override fun onOpen(w: WebSocket, response: Response) {
                 opened = true
                 connected.set(true)
-                _state.update { it.copy(conn = Conn.Up, status = "connected") }
+                _state.update { it.copy(conn = Conn.Up, status = "connected", error = null) }
                 sendRaw("sessions")
                 // Restore this device's pointer across reconnects.
                 state.value.currentKey?.let { openSession(it) }
@@ -257,12 +257,17 @@ class PiBridgeModel(
             }
 
             override fun onFailure(w: WebSocket, t: Throwable, response: Response?) {
-                linkLost(t.message ?: "network error")
+                val why = connectFailure(t, response?.code, piBase)
+                if (!opened) _state.update { it.copy(error = why) }
+                linkLost(why)
                 latch.countDown()
             }
         })
         ws = socket
-        latch.await(20, TimeUnit.SECONDS)
+        if (!latch.await(20, TimeUnit.SECONDS)) {
+            socket.cancel()
+            _state.update { it.copy(error = "mony did not answer at $piBase. Is the VPN on?") }
+        }
         opened
     }.getOrDefault(false)
 
@@ -424,7 +429,7 @@ class PiBridgeModel(
                         }
                     }
                     "assistant" -> {
-                        val text = contentText(m)
+                        val text = contentText(m).ifEmpty { piErrorText(m) }
                         _state.update {
                             val msgs = it.messages.toMutableList()
                             val i = lastAssistantIndex(msgs)
@@ -839,8 +844,12 @@ class PiBridgeModel(
                     if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
                     val transcript = JSONObject(text).optString("text").trim()
                     withContext(Dispatchers.Main) {
-                        _state.update { it.copy(transcribing = false, status = "ready") }
-                        onTranscript(transcript)
+                        if (transcript.isBlank()) {
+                            _state.update { it.copy(transcribing = false, status = "no words heard — try again") }
+                        } else {
+                            _state.update { it.copy(transcribing = false, status = "ready") }
+                            onTranscript(transcript)
+                        }
                     }
                 }
             } catch (e: Exception) {

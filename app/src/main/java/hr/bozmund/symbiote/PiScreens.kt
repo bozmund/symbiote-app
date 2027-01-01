@@ -179,10 +179,8 @@ fun PiTab(modifier: Modifier = Modifier, onSettings: () -> Unit) {
         ) {
             Text("Pi not configured", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Set the Pi bridge URL and token in Settings.\n\n" +
-                    "Tailnet (from the phone): http://100.102.154.63:8096\n" +
-                    "From mony itself: http://127.0.0.1:8096\n" +
-                    "Android emulator: http://10.0.2.2:8096",
+                "Pair the phone in Settings: run sudo symbiote-pair-phone on mony and scan the QR.\n\n" +
+                    "The phone needs the Pangolin VPN on (mony is http://symbiote.internal:8096).",
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
@@ -1025,7 +1023,7 @@ fun PiSessionListScreen(
                     IconButton(onClick = onTalk) {
                         Icon(Icons.Filled.Mic, contentDescription = "Talk to MiniCPM")
                     }
-                    Button(onClick = onNew) {
+                    Button(onClick = onNew, modifier = Modifier.padding(end = 8.dp)) {
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Text(" New chat")
                     }

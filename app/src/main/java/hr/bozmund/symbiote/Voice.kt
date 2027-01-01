@@ -177,6 +177,10 @@ class VoiceModel(
             _state.update { it.copy(recording = false, status = "Too short — hold the button while you talk") }
             return
         }
+        if (peakLevel(audio) < SILENCE_PEAK) {
+            _state.update { it.copy(recording = false, status = "I heard only silence — check the microphone and try again") }
+            return
+        }
         _state.update { it.copy(recording = false, thinking = true, status = "MiniCPM is thinking…") }
         scope.launch(Dispatchers.IO) {
             try {
@@ -277,6 +281,21 @@ class VoiceModel(
 
     companion object {
         private const val SAMPLE_RATE = 16000
+        /** 16-bit peak below which a recording is treated as silence (about -50 dBFS). */
+        private const val SILENCE_PEAK = 100
+
+        /** Loudest sample of 16-bit little-endian PCM. */
+        internal fun peakLevel(pcm: ByteArray): Int {
+            var peak = 0
+            var i = 0
+            while (i + 1 < pcm.size) {
+                val v = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xff)).toShort().toInt()
+                val a = if (v < 0) -v else v
+                if (a > peak) peak = a
+                i += 2
+            }
+            return peak
+        }
     }
 }
 

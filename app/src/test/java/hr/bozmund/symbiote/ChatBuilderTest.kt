@@ -59,4 +59,22 @@ class ChatBuilderTest {
         assertTrue(b.add(JSONObject("""{"type":"compaction","id":"k"}""")))
         assertEquals("note", b.messages.single().role)
     }
+
+    @Test
+    fun toolSummaryShowsTheCommandNotJson() {
+        assertEquals("cd /home/jan && ls", piArgsSummary(org.json.JSONObject().put("command", "cd /home/jan &&\n ls").put("timeout", 60)))
+        assertEquals("/etc/hosts", piArgsSummary(org.json.JSONObject().put("path", "/etc/hosts").put("offset", 3)))
+        assertEquals("{\"n\":3}", piArgsSummary(org.json.JSONObject().put("n", 3)))
+    }
+
+    @Test
+    fun failedModelCallsShowTheReasonOnce() {
+        val err = JSONObject().put("role", "assistant").put("content", JSONArray())
+            .put("stopReason", "error").put("errorMessage", "503 \"basalt is still downloading\"")
+        val b = ChatBuilder()
+        b.addHistory(JSONArray().put(JSONObject().put("type", "message").put("id", "a").put("message", err))
+            .put(JSONObject().put("type", "message").put("id", "b").put("message", err)))
+        assertEquals(1, b.messages.size)
+        assertEquals("⚠ The model call failed: basalt is still downloading", b.messages[0].text)
+    }
 }

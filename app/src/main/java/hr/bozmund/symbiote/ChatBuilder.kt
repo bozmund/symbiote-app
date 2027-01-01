@@ -109,6 +109,12 @@ class ChatBuilder {
                         }
                     }
                 }
+                // A failed model call has no content: show why instead of nothing,
+                // once (Pi retries the same failure several times).
+                if (rows.size == before && pendingText.isBlank()) {
+                    val err = piErrorText(m)
+                    if (err.isNotEmpty() && rows.lastOrNull()?.text != err) pendingText = err
+                }
                 flushText()
                 return rows.size > before
             }
@@ -121,6 +127,15 @@ class ChatBuilder {
             else -> return false
         }
     }
+}
+
+/** Why an assistant turn failed ("" when it did not), in plain words. */
+internal fun piErrorText(m: JSONObject): String {
+    if (m.optString("stopReason") != "error") return ""
+    val raw = m.optString("errorMessage").trim()
+    // Pi reports HTTP errors as: 503 "model is still downloading"
+    val detail = Regex("^\\d{3} \"(.*)\"$").find(raw)?.groupValues?.get(1) ?: raw
+    return "⚠ The model call failed" + if (detail.isNotEmpty()) ": $detail" else "."
 }
 
 /** The text blocks of a pi message, joined. */
@@ -145,11 +160,26 @@ internal fun piContentImages(m: JSONObject): List<ChatImage> {
     }
 }
 
-/** One line of a tool call's arguments. */
+/** The argument that says what a tool call does, in preference order. */
+private val SUMMARY_KEYS = listOf("command", "path", "file_path", "url", "query", "pattern", "prompt", "text")
+
+/**
+ * One line of a tool call's arguments: the command or path itself (not the
+ * JSON around it), else the first text argument, else compact JSON.
+ */
 internal fun piArgsSummary(args: JSONObject?): String {
     if (args == null) return ""
     return try {
-        val s = args.toString().replace(Regex("\\s+"), " ")
+        val key = SUMMARY_KEYS.firstOrNull { args.opt(it) is String && args.optString(it).isNotBlank() }
+            ?: args.keys().asSequence().firstOrNull { args.opt(it) is String && args.optString(it).isNotBlank() }
+        val list = args.keys().asSequence().mapNotNull { args.optJSONArray(it) }.firstOrNull()
+            ?.let { a -> (0 until a.length()).mapNotNull { a.opt(it) as? String } }?.takeIf { it.isNotEmpty() }
+        val raw = when {
+            key != null -> args.optString(key)
+            list != null -> list.joinToString(", ")
+            else -> args.toString().replace("\\/", "/")
+        }
+        val s = raw.replace(Regex("\\s+"), " ").trim()
         if (s.length > 160) s.take(160).trimEnd() + "…" else s
     } catch (_: Exception) {
         ""

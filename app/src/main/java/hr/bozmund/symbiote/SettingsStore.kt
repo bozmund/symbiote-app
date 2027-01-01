@@ -21,7 +21,9 @@ class SettingsStore private constructor(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
 
-    private val _piBase = MutableStateFlow(prefs.getString(KEY_PI_BASE, DEFAULT_PI_BASE) ?: DEFAULT_PI_BASE)
+    private val _piBase = MutableStateFlow(
+        (prefs.getString(KEY_PI_BASE, DEFAULT_PI_BASE) ?: DEFAULT_PI_BASE).takeUnless { it == OLD_TAILSCALE_BASE } ?: DEFAULT_PI_BASE,
+    )
     private val _piToken = MutableStateFlow(prefs.getString(KEY_PI_TOKEN, "") ?: "")
     val piBaseFlow: StateFlow<String> = _piBase.asStateFlow()
     val piTokenFlow: StateFlow<String> = _piToken.asStateFlow()
@@ -39,7 +41,10 @@ class SettingsStore private constructor(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_PI_BASE = "http://100.102.154.63:8096"
+        /** mony through Pangolin (Tailscale is gone from the phone). */
+        const val DEFAULT_PI_BASE = "http://symbiote.internal:8096"
+        /** The old Tailscale default: a phone still on it moves to [DEFAULT_PI_BASE]. */
+        private const val OLD_TAILSCALE_BASE = "http://100.102.154.63:8096"
         private const val KEY_PI_BASE = "pi_base"
         private const val KEY_PI_TOKEN = "pi_token"
 

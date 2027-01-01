@@ -14,6 +14,14 @@ class ErrorsTest {
     }
 
     @Test
+    fun connectFailuresSayWhatToDo() {
+        val base = "http://symbiote.internal:8096"
+        assertTrue(connectFailure(Exception("x"), 401, base).contains("Pair the phone again"))
+        assertTrue(connectFailure(UnknownHostException("symbiote.internal"), null, base).startsWith("Can't find symbiote.internal"))
+        assertTrue(connectFailure(ConnectException("refused"), null, base).contains(base))
+    }
+
+    @Test
     fun otherErrorsKeepTheirMessage() {
         assertEquals("boom", friendlyError(IllegalStateException("boom")))
     }
